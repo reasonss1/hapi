@@ -1,4 +1,5 @@
 import type { BranchConversationRequest, BranchConversationResponse } from '@hapi/protocol/apiTypes'
+import type { CodexSourceInput, CodexSourcesResponse } from '@hapi/protocol'
 import type { PluginRequest, PluginResponse } from '@hapi/protocol'
 import type {
     AttachmentMetadata,
@@ -1346,6 +1347,25 @@ export class ApiClient {
 
     async getSqliteStorageUsage(): Promise<SqliteStorageUsageResponse> {
         return await this.request<SqliteStorageUsageResponse>('/api/storage/sqlite')
+    }
+
+    async getCodexSources(): Promise<CodexSourcesResponse> {
+        return await this.request('/api/codex-sources')
+    }
+
+    async saveCodexSource(source: CodexSourceInput, id?: string): Promise<CodexSourcesResponse> {
+        return await this.request(id ? `/api/codex-sources/${encodeURIComponent(id)}` : '/api/codex-sources', {
+            method: id ? 'PUT' : 'POST',
+            body: JSON.stringify(source)
+        })
+    }
+
+    async syncCodexSource(sourceId: string): Promise<CodexSourcesResponse> {
+        return await this.request('/api/codex-sources/sync', { method: 'POST', body: JSON.stringify({ sourceId }) })
+    }
+
+    async retryCodexSourceSync(deviceId: string): Promise<CodexSourcesResponse> {
+        return await this.request(`/api/codex-sources/devices/${encodeURIComponent(deviceId)}/retry`, { method: 'POST' })
     }
 
     async getHubSettings(): Promise<HubSettingsResponse> {

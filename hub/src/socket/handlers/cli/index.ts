@@ -1,5 +1,6 @@
 import type { BackgroundTask, CodexCollaborationMode, PermissionMode } from '@hapi/protocol/types'
 import type { Store, StoredMachine, StoredSession } from '../../../store'
+import type { CodexSourceSync } from '../../../config/codexSources'
 import type { RpcRegistry } from '../../rpcRegistry'
 import type { SyncEvent } from '../../../sync/syncEngine'
 import type { TerminalRegistry } from '../../terminalRegistry'
@@ -43,6 +44,7 @@ export type CliHandlersDeps = {
     store: Store
     rpcRegistry: RpcRegistry
     terminalRegistry: TerminalRegistry
+    codexSources?: CodexSourceSync
     onSessionAlive?: (payload: SessionAlivePayload) => void
     onSessionReady?: (payload: SessionReadyPayload) => void
     onSessionEnd?: (payload: SessionEndPayload) => void
@@ -160,6 +162,9 @@ export function registerCliHandlers(socket: CliSocketWithData, deps: CliHandlers
     const authorizedMachineId = machineId && resolveMachineAccess(machineId).ok ? machineId : null
     if (authorizedMachineId) {
         socket.join(`machine:${authorizedMachineId}`)
+        if (auth?.clientType === 'machine-scoped') {
+            deps.codexSources?.connect(socket, authorizedMachineId, auth.codexSourceSync === true)
+        }
     }
 
     const emitAccessError = (scope: 'session' | 'machine', id: string, reason: AccessErrorReason) => {

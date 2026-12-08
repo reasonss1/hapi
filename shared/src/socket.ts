@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { CodexSourceConfig, CodexSourceReceipt } from './codexSources'
 import type { CodexCollaborationMode, PermissionMode } from './modes'
 import type { CopilotAgentMode } from './copilotModes'
 import type { SessionEndReason } from './schemas'
@@ -234,6 +235,7 @@ export type MachineUpdateStateAck = {
 }
 
 export interface ServerToClientEvents {
+    'codex-source:sync': (data: CodexSourceConfig, ack: (receipt: CodexSourceReceipt) => void) => void
     update: (data: Update, ack?: (response: CancelQueuedMessageAck & { accepted?: boolean }) => void) => void
     'rpc-request': (data: { method: string; params: string }, callback: (response: string) => void) => void
     'terminal:open': (data: TerminalOpenPayload) => void

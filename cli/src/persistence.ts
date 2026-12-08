@@ -7,6 +7,7 @@
 import { FileHandle } from 'node:fs/promises'
 import { readFile, writeFile, mkdir, open, unlink, rename, chmod } from 'node:fs/promises'
 import { existsSync, writeFileSync, readFileSync, unlinkSync } from 'node:fs'
+import type { CodexSourceConfig } from '@hapi/protocol'
 import { withSettingsFileLock } from '@hapi/protocol/settingsFileLock'
 import { configuration } from '@/configuration'
 import { isProcessAlive } from '@/utils/process';
@@ -16,6 +17,7 @@ interface Settings {
   // All machine operations use this ID
   machineId?: string
   machineIdConfirmedByServer?: boolean
+  codexModelSource?: { scope: string; config: CodexSourceConfig }
   runnerAutoStartWhenRunningHappy?: boolean
   cliApiToken?: string
   // API URL for server connections (priority: env HAPI_API_URL > this > default)
@@ -124,6 +126,7 @@ export async function updateSettings(
   return withSettingsFileLock(configuration.settingsFile, async () => {
     const current = await readSettingsForUpdate()
     const updated = await updater(current)
+    if (updated === current) return current
     const tmpFile = configuration.settingsFile + '.tmp'
     await writeFile(tmpFile, JSON.stringify(updated, null, 2), { mode: 0o600 })
     await chmod(tmpFile, 0o600).catch(() => {})

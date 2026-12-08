@@ -30,6 +30,7 @@ type RuntimeSettings = NonNullable<Parameters<ApiSessionClient['keepAlive']>[2]>
 export type RootHost = {
     directory: string; generation: string; endpoint: string; token?: string;
     attached?: boolean;
+    parseMessage?: (line: string) => unknown;
     beforeSubscribe?(threadId: string): Promise<void>;
     validateHistory?(threadId: string, thread: unknown): Promise<void>;
     settingsFor(threadId: string): Record<string, unknown> | undefined;
@@ -87,7 +88,7 @@ export class SharedCodexRoot {
 
     constructor(readonly bootstrap: SessionBootstrapResult, private readonly host: RootHost) {
         this.session = bootstrap.session;
-        this.client = new CodexAppServerClient({ endpoint: host.endpoint, token: host.token, cwd: bootstrap.workingDirectory });
+        this.client = new CodexAppServerClient({ endpoint: host.endpoint, token: host.token, cwd: bootstrap.workingDirectory, parseMessage: host.parseMessage });
         this.client.setNotificationHandler((method, params) => {
             if (this.host.attached && ['thread/reverted', 'thread/rolledBack'].includes(method)
                 && (record(params).threadId === this.threadId || this.children.has(String(record(params).threadId)))) {

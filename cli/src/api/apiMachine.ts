@@ -25,6 +25,7 @@ import {
     type MachineListDirectoryResponse,
     type PathExistsResponse
 } from '@hapi/protocol/apiTypes'
+import { applyManagedCodexSource } from '@/codex/shared/managedSource'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import { RUNNER_CAPABILITIES, PluginRequestSchema } from '@hapi/protocol'
 import type { RunnerState, Machine, MachineMetadata } from './types'
@@ -780,13 +781,19 @@ export class ApiMachineClient {
             auth: {
                 token: this.token,
                 clientType: 'machine-scoped' as const,
-                machineId: this.machine.id
+                machineId: this.machine.id,
+                codexSourceSync: true
             },
             path: '/socket.io/',
             reconnection: true,
             reconnectionDelay: 1000,
             reconnectionDelayMax: 5000,
             ...buildSocketIoExtraHeaderOptions()
+        })
+
+        this.socket.on('codex-source:sync', async (config, ack) => {
+            if (typeof ack !== 'function') return
+            ack(await applyManagedCodexSource(this.machine.id, this.token, config))
         })
 
         this.socket.on('connect', () => {

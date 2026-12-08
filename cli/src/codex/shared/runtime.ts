@@ -13,6 +13,7 @@ import { CodexAppServerClient, isIndeterminateError } from '../codexAppServerCli
 import { codexHome, saveRuntime, runtimeDirectory, runtimeAuthHash, findColdBinding, withThreadOwnership, type CodexRuntimeRecord } from './registry';
 import { startCodexGateway, record, string, type Envelope } from './gateway';
 import { resolveSharedCodex, sharedLaunchConfig, initializeSharedClient, checkSharedCapabilities, takeReservedSessionId, type SharedLaunchOptions } from './launch';
+import { createManagedCodexMessageParser, managedCodexProvider, MANAGED_CODEX_KEY, MANAGED_CODEX_SHELL_FILTER, readManagedCodexSource } from './managedSource';
 import { SharedCodexRoot } from './root';
 import { loadCodexPluginServers } from '@/plugins/agentConfig';
 import { prepareCodexMcpServers } from '../utils/codexMcpProxy';
@@ -46,7 +47,24 @@ async function freePort(): Promise<number> {
 export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (ready: RuntimeReady) => void, abortSignal?: AbortSignal): Promise<void> {
     abortSignal?.throwIfAborted();
     const command = resolveSharedCodex(options);
+    const snapshot = await readManagedCodexSource();
+    const source = snapshot?.source;
+    const provider = source && managedCodexProvider(source);
+    const parseMessage = source && createManagedCodexMessageParser(source.apiKey);
     const launch = sharedLaunchConfig(options, options.workingDirectory ?? process.cwd());
+    if (source && provider) {
+        // Respect explicit model choices while keeping the provider fixed for this engine.
+        launch.serverArgs.unshift('-c', `model=${JSON.stringify(source.defaultModel)}`);
+        const table = Object.entries(provider.options).map(([key, value]) => `${key}=${JSON.stringify(value)}`).join(', ');
+        launch.serverArgs.push('-c', `model_providers.${provider.id}={${table}}`, '-c', `model_provider="${provider.id}"`,
+            '-c', `${MANAGED_CODEX_SHELL_FILTER}="exclude"`);
+    }
+    const withManagedProvider = (params: Record<string, unknown>): Record<string, unknown> => {
+        if (!provider) return params;
+        const config = Object.fromEntries(Object.entries(record(params.config)).filter(([key]) =>
+            key !== 'model_providers' && !key.startsWith('model_providers.')));
+        return { ...params, modelProvider: provider.id, config: { ...config, model_provider: provider.id, [MANAGED_CODEX_SHELL_FILTER]: 'exclude' } };
+    };
     const id = randomUUID();
     await mkdir(codexHome(), { recursive: true, mode: 0o700 });
     const home = await realpath(codexHome());
@@ -59,6 +77,7 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
     const env: NodeJS.ProcessEnv = { ...process.env, CODEX_HOME: home };
     // Every thread injects its own identity. A launch from another agent must not inherit that root's identity.
     delete env.HAPI_SESSION_ID;
+    if (source) env[MANAGED_CODEX_KEY] = source.apiKey;
     let server: ChildProcess | undefined;
     let cleanupPluginServers: (() => Promise<void>) | undefined;
     let gateway: Awaited<ReturnType<typeof startCodexGateway>> | undefined;
@@ -84,7 +103,7 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
     if (!runtime.marker) throw new Error('Cannot verify the runtime process generation');
     let writes = Promise.resolve();
     const persist = () => { writes = writes.catch(() => {}).then(() => saveRuntime(runtime)); return writes; };
-    const control = new CodexAppServerClient({ endpoint: upstream, token: upstreamToken, cwd: launch.cwd });
+    const control = new CodexAppServerClient({ endpoint: upstream, token: upstreamToken, cwd: launch.cwd, parseMessage });
     control.setServerRequestHandler(() => {});
     // An independent observer preserves settings when a root's side-client
     // reconnects: native resume responses omit collaboration mode.
@@ -204,7 +223,7 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
                 agentState: { controlledByUser: false },
             });
         const root = new SharedCodexRoot(bootstrap, { directory: join(runtimeDirectory(), 'queues'), generation: id, endpoint: upstream, token: upstreamToken,
-            settingsFor: threadId => nativeSettings.get(threadId), create, end });
+            settingsFor: threadId => nativeSettings.get(threadId), parseMessage, create, end });
         prepared.add(root);
         try { assertRunning(); await root.prepare(); assertRunning(); return root; }
         catch (error) { await root.close(!stopping && !existingSessionId); prepared.delete(root); throw error; }
@@ -255,7 +274,7 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
         let nativeSucceeded = false;
         try {
             runtime.pendingCreations = [...runtime.pendingCreations ?? [], root.session.sessionId]; await persist();
-            const response = record(await root.client.request(method, root.config({ ...params, ...(method === 'thread/fork' ? { deferGoalContinuation: true } : {}) })));
+            const response = record(await root.client.request(method, root.config(withManagedProvider({ ...params, ...(method === 'thread/fork' ? { deferGoalContinuation: true } : {}) }))));
             nativeSucceeded = true;
             await bind(root, response, true, initialOptions, method === 'thread/start');
             return root;
@@ -271,7 +290,8 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
     });
     const key = (connection: string, request: Envelope) => `${connection}:${typeof request.id}:${request.id}`;
     const before = (request: Envelope, connection: string): Promise<Envelope> => operation(async () => {
-        const params = record(request.params);
+        const lifecycle = ['thread/start', 'thread/resume', 'thread/fork'].includes(request.method ?? '');
+        const params = lifecycle ? withManagedProvider(record(request.params)) : record(request.params);
         const queueRoot = roots.get(string(params.threadId) ?? '');
         if (queueRoot && ['thread/queue/add', 'thread/queue/update', 'thread/queue/delete',
             'thread/queue/reorder', 'thread/queue/start'].includes(request.method ?? '')) {
@@ -281,7 +301,8 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
         if (['thread/revert', 'thread/rollback'].includes(request.method ?? '')) {
             throw new Error('In-place rewind is unavailable with concurrent HAPI clients. Use /fork or Fork at message instead.');
         }
-        if (!['thread/start', 'thread/resume', 'thread/fork'].includes(request.method ?? '') || params.ephemeral === true) return request;
+        if (!lifecycle) return request;
+        if (params.ephemeral === true) return { ...request, params };
         if (request.id === undefined) throw new Error('Lifecycle operations require a JSON-RPC request ID');
         if (params.history || params.path) throw new Error('Use a native thread ID to resume through HAPI');
         const threadId = string(params.threadId);
@@ -354,7 +375,12 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
         server = spawn(command.command, [...command.args, 'app-server', ...launch.serverArgs, ...pluginArgs, '--listen', upstream,
             ...(upstreamToken ? ['--ws-auth', 'capability-token', '--ws-token-sha256', createHash('sha256').update(upstreamToken).digest('hex')] : [])],
             { cwd: launch.cwd, env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
-        server.stderr?.on('data', data => logger.debug('[Codex shared] app-server', data.toString()));
+        if (source) {
+            // Provider diagnostics can echo untrusted upstream HTTP response bodies.
+            server.stderr?.resume();
+        } else {
+            server.stderr?.on('data', data => logger.debug('[Codex shared] app-server', data.toString()));
+        }
         server.once('error', error => { void shutdown(error); });
         server.once('exit', (code, sig) => { void shutdown(new Error(`app-server exited (${code}, ${sig})`)); });
         runtime.serverPid = server.pid;
@@ -371,7 +397,7 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
         await checkSharedCapabilities(control);
         assertRunning();
         gateway = await startCodexGateway({ upstream, upstreamToken, path: process.platform === 'win32' ? undefined : join(sockets, 'clients.sock'), token,
-            hooks: { before, after, disconnected: connection => {
+            parseUpstreamMessage: parseMessage, hooks: { before, after, disconnected: connection => {
                 for (const [key, reservation] of reservations) {
                     if (!key.startsWith(`${connection}:`)) continue;
                     reservation.root.session.sendSessionEvent({ type: 'message', message: 'Native lifecycle outcome is unknown after transport loss. Do not retry blindly; inspect the shared runtime log.' });
@@ -406,7 +432,7 @@ export async function runSharedRuntime(options: SharedLaunchOptions, onReady?: (
                 const root = await prepare(launch.cwd, existing);
                 await reserveRecord(root, threadId); return root;
             });
-            const params = root.config({ ...launch.threadParams, threadId, excludeTurns: true });
+            const params = root.config(withManagedProvider({ ...launch.threadParams, threadId, excludeTurns: true }));
             let response: Record<string, unknown>;
             try {
                 response = record(await root.client.request('thread/resume', params));

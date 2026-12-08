@@ -1,4 +1,5 @@
 import { createConfiguration, type ConfigSource } from './configuration'
+import { CodexSourceSync } from './config/codexSources'
 import { Store } from './store'
 import { SyncEngine, type SyncEvent } from './sync/syncEngine'
 import { NotificationHub } from './notifications/notificationHub'
@@ -178,6 +179,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     }
 
     const store = new Store(config.dbPath)
+    const codexSources = new CodexSourceSync(config.dataDir, store.machines)
     const jwtSecret = await getOrCreateJwtSecret()
     const vapidKeys = await getOrCreateVapidKeys(config.dataDir)
     const vapidSubject = process.env.VAPID_SUBJECT ?? 'mailto:admin@hapi.run'
@@ -188,6 +190,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
 
     const socketServer = createSocketServer({
         store,
+        codexSources,
         jwtSecret,
         corsOrigins,
         getSession: (sessionId) => {
@@ -280,6 +283,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
 
     // Start HTTP service first (before tunnel, so tunnel has something to forward to)
     webServer = await startWebServer({
+        codexSources,
         getSyncEngine: () => syncEngine,
         getSseManager: () => sseManager,
         getVisibilityTracker: () => visibilityTracker,

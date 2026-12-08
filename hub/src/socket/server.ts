@@ -2,6 +2,7 @@ import { Server as Engine } from '@socket.io/bun-engine'
 import { Server, type DefaultEventsMap } from 'socket.io'
 import { jwtVerify } from 'jose'
 import { z } from 'zod'
+import type { CodexSourceSync } from '../config/codexSources'
 import type { Store } from '../store'
 import { getConfiguration } from '../configuration'
 import { constantTimeEquals } from '../utils/crypto'
@@ -34,6 +35,7 @@ function resolveEnvNumber(name: string, fallback: number): number {
 }
 
 export type SocketServerDeps = {
+    codexSources?: CodexSourceSync
     store: Store
     jwtSecret: Uint8Array
     corsOrigins?: string[]
@@ -128,6 +130,7 @@ export function createSocketServer(deps: SocketServerDeps): {
         store: deps.store,
         rpcRegistry,
         terminalRegistry,
+        codexSources: deps.codexSources,
         onSessionAlive: deps.onSessionAlive,
         onSessionReady: deps.onSessionReady,
         onSessionEnd: deps.onSessionEnd,

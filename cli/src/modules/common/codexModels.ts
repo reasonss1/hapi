@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { CodexModelsResponse, CodexModelSummary } from '@hapi/protocol/apiTypes';
 import { CodexAppServerClient } from '@/codex/codexAppServerClient';
+import { readManagedCodexSource } from '@/codex/shared/managedSource';
 import { resolveModelCatalogArgs } from '@/codex/utils/modelCatalog';
 import { resolveCodexHome } from '@/codex/utils/codexHome';
 import { getErrorMessage } from './rpcResponses';
@@ -133,7 +134,8 @@ async function catalogFingerprint(): Promise<string> {
 }
 
 export async function listCodexModels(includeHidden: boolean = false): Promise<CodexModelSummary[]> {
-    const fingerprint = await catalogFingerprint();
+    const snapshot = await readManagedCodexSource();
+    const fingerprint = await catalogFingerprint() + (snapshot ? `:${snapshot.source.id}:${snapshot.version}` : '');
     const cached = cache.get(includeHidden);
     if (cached && cached.fingerprint === fingerprint && cached.expiresAt > Date.now()) {
         return cached.models;
@@ -146,6 +148,13 @@ export async function listCodexModels(includeHidden: boolean = false): Promise<C
 
     const promise = fetchCodexModelsFromAppServer(includeHidden)
         .then((models) => {
+            if (snapshot) {
+                const id = snapshot.source.defaultModel;
+                if (!models.some(model => model.id === id)) {
+                    models = [{ id, displayName: id, isDefault: true }, ...models];
+                }
+                models = models.map(model => ({ ...model, isDefault: model.id === id }));
+            }
             if (models.length > 0 && inflight.get(includeHidden)?.promise === promise) {
                 cache.set(includeHidden, {
                     expiresAt: Date.now() + CACHE_TTL_MS,

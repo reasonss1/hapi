@@ -78,6 +78,7 @@ import SettingsVoicePage from '@/routes/settings/voice'
 import SettingsVoiceVoicesPage from '@/routes/settings/voice-voices'
 import SettingsVoiceAdvancedPage from '@/routes/settings/voice-advanced'
 import SettingsPluginsPage from '@/routes/settings/plugins'
+import SettingsCodexSourcesPage from '@/routes/settings/codex-sources'
 import SettingsMachinesPage from '@/routes/settings/machines'
 import SettingsAboutPage from '@/routes/settings/about'
 import SettingsStoragePage from '@/routes/settings/storage'
@@ -1471,6 +1472,12 @@ const settingsPluginsRoute = createRoute({
     component: SettingsPluginsPage,
 })
 
+const settingsCodexSourcesRoute = createRoute({
+    getParentRoute: () => settingsRoute,
+    path: 'codex-sources',
+    component: SettingsCodexSourcesPage,
+})
+
 const settingsMachinesRoute = createRoute({
     getParentRoute: () => settingsRoute,
     path: 'machines',
@@ -1529,6 +1536,7 @@ export const routeTree = rootRoute.addChildren([
         settingsVoiceVoicesRoute,
         settingsVoiceAdvancedRoute,
         settingsPluginsRoute,
+        settingsCodexSourcesRoute,
         settingsMachinesRoute,
         settingsStorageRoute,
         settingsUsageRoute,

@@ -45,6 +45,8 @@ import { PI_LOCAL_SESSION_SOURCE, OPENCODE_LOCAL_SESSION_SOURCE, CLAUDE_LOCAL_SE
 import { createPushRoutes } from './routes/push'
 import { createDevicesRoutes } from './routes/devices'
 import { createVoiceRoutes } from './routes/voice'
+import type { CodexSourceSync } from '../config/codexSources'
+import { createCodexSourceRoutes } from './routes/codexSources'
 import { createHubSettingsRoutes } from './routes/hubSettings'
 import { createWorkGraphRoutes } from './routes/workGraph'
 import type { SSEManager } from '../sse/sseManager'
@@ -302,6 +304,7 @@ function serveEmbeddedAsset(
 }
 
 export function createWebApp(options: {
+    codexSources?: CodexSourceSync
     getSyncEngine: () => SyncEngine | null
     getSseManager: () => SSEManager | null
     getVisibilityTracker: () => VisibilityTracker | null
@@ -406,6 +409,7 @@ export function createWebApp(options: {
     app.route('/api/todo', createTodoRoutes(options.store, options.getSyncEngine, todoConfig))
     app.route('/api', createMachinesRoutes(options.getSyncEngine, { dataDir: configuration.dataDir }))
     app.route('/api', createStorageRoutes(configuration.dbPath))
+    if (options.codexSources) app.route('/api', createCodexSourceRoutes(options.codexSources))
     app.route('/api', createHubSettingsRoutes(configuration.dataDir, options.getSyncEngine))
     app.route('/api', createUsageRoutes(options.store, options.getSyncEngine))
     app.route('/api', createActivityRoutes(options.store))
@@ -574,6 +578,7 @@ from GitHub Pages instead of through the relay tunnel.
 }
 
 export async function startWebServer(options: {
+    codexSources?: CodexSourceSync
     getSyncEngine: () => SyncEngine | null
     getSseManager: () => SSEManager | null
     getVisibilityTracker: () => VisibilityTracker | null
@@ -588,6 +593,7 @@ export async function startWebServer(options: {
     const isCompiled = isBunCompiled()
     const embeddedAssetMap = isCompiled ? await loadEmbeddedAssetMap() : null
     const app = createWebApp({
+        codexSources: options.codexSources,
         getSyncEngine: options.getSyncEngine,
         getSseManager: options.getSseManager,
         getVisibilityTracker: options.getVisibilityTracker,

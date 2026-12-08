@@ -88,6 +88,7 @@ export function isIndeterminateError(error: unknown): boolean {
 }
 
 type CodexAppServerClientOptions = {
+    parseMessage?: (line: string) => unknown;
     cwd?: string;
     /** Short-lived machine probes observe newly activated tools. */
     freshManagedCommand?: boolean;
@@ -786,16 +787,16 @@ export class CodexAppServerClient extends JsonLineParser {
 
         let message: Record<string, unknown> | null = null;
         try {
-            const parsed = JSON.parse(line);
+            const parsed = this.options.parseMessage ? this.options.parseMessage(line) : JSON.parse(line);
             message = asRecord(parsed);
             if (!message) {
-                logger.debug('[CodexAppServer] Ignoring non-object JSON from stdout', { line });
+                logger.debug('[CodexAppServer] Ignoring non-object JSON from stdout', this.options.parseMessage ? undefined : { line });
                 return;
             }
         } catch (error) {
             const protocolError = new Error('Failed to parse JSON from codex app-server');
             this.protocolError = protocolError;
-            logger.debug('[CodexAppServer] Failed to parse JSON line', { line, error });
+            logger.debug('[CodexAppServer] Failed to parse JSON line', this.options.parseMessage ? undefined : { line, error });
             this.rejectAllPending(protocolError);
             this.process?.stdin.end();
             this.socket?.close(1007, 'Invalid JSON-RPC');

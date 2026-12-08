@@ -60,6 +60,7 @@ export interface Settings {
      * Env vars still win when set at process start (ops override).
      */
     providerCredentials?: Partial<Record<string, string>>
+    codexModelSources?: unknown
     /**
      * Cap (seconds) on one ElevenLabs ConvAI conversation. Env
      * ELEVENLABS_MAX_DURATION_SECONDS still wins when set at process start.
@@ -84,7 +85,8 @@ export async function readSettings(settingsFile: string): Promise<Settings | nul
         return JSON.parse(content)
     } catch (error) {
         // Return null to signal parse error - caller should not overwrite
-        console.error(`[WARN] Failed to parse ${settingsFile}: ${error}`)
+        const reason = error instanceof SyntaxError ? 'Invalid JSON' : (error as NodeJS.ErrnoException).code ?? 'Read error'
+        console.error(`[WARN] Failed to read ${settingsFile}: ${reason}`)
         return null
     }
 }

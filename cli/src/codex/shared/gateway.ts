@@ -29,6 +29,7 @@ export type GatewayHooks = {
 /** Byte-preserving for normal traffic; only lifecycle requests have a binding barrier. */
 export async function startCodexGateway(options: {
     upstream: string; upstreamToken?: string; path?: string; token: string; hooks: GatewayHooks;
+    parseUpstreamMessage?: (line: string) => unknown;
 }): Promise<{ endpoint: string; close(): Promise<void> }> {
     const server = createServer((_request, response) => { response.writeHead(404).end(); });
     const websocket = new WebSocketServer({ noServer: true, maxPayload: CODEX_WEBSOCKET_MAX_PAYLOAD });
@@ -100,7 +101,8 @@ export async function startCodexGateway(options: {
         });
         upstream.on('message', raw => {
             outgoing = outgoing.then(async () => {
-                const message = EnvelopeSchema.parse(JSON.parse(raw.toString()));
+                const line = raw.toString();
+                const message = EnvelopeSchema.parse(options.parseUpstreamMessage ? options.parseUpstreamMessage(line) : JSON.parse(line));
                 const request = message.method === undefined && message.id !== undefined ? pending.get(message.id) : undefined;
                 let replay: void | Envelope[] = undefined;
                 if (request) {
