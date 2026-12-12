@@ -1,5 +1,5 @@
 import type { BranchConversationRequest, BranchConversationResponse } from '@hapi/protocol/apiTypes'
-import type { CodexSourceInput, CodexSourcesResponse } from '@hapi/protocol'
+import type { CodexSourceInput, CodexSourcesResponse, MachinePingResponse } from '@hapi/protocol'
 import type { PluginRequest, PluginResponse } from '@hapi/protocol'
 import type {
     AttachmentMetadata,
@@ -1322,6 +1322,10 @@ export class ApiClient {
     async getMachines(options?: { includeOffline?: boolean }): Promise<MachinesResponse> {
         const query = options?.includeOffline ? '?includeOffline=1' : ''
         return await this.request<MachinesResponse>(`/api/machines${query}`)
+    }
+
+    async pingMachine(machineId: string): Promise<MachinePingResponse> {
+        return await this.request(`/api/machines/${encodeURIComponent(machineId)}/ping`, { method: 'POST' })
     }
 
     async createRunnerEnrollment(accessToken: string): Promise<RunnerEnrollment> {

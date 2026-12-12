@@ -29,6 +29,36 @@ function createMachine(overrides?: Partial<Machine>): Machine {
 }
 
 describe('machines routes', () => {
+    it('restricts device Ping to connected, supported machines in the caller namespace', async () => {
+        const response = { samples: [4, null, 8, 4, 8], averageMs: 6, minMs: 4, maxMs: 8, jitterMs: 2 }
+        const pingMachine = mock(async (_machineId: string, _namespace: string) => response)
+        const path = '/api/machines/machine-1/ping'
+        const baseMachine = createMachine()
+        let machine: Machine = {
+            ...baseMachine,
+            metadata: { ...baseMachine.metadata!, capabilities: [MACHINE_CAPABILITIES.PingMachine] }
+        }
+        const engine = { getMachine: () => machine, pingMachine } as unknown as SyncEngine
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createMachinesRoutes(() => engine))
+
+        const online = await app.request(path, { method: 'POST' })
+        expect(online.status).toBe(200)
+        expect(online.headers.get('Cache-Control')).toBe('no-store')
+        expect(await online.json()).toEqual(response)
+        machine = { ...machine, namespace: 'private' }
+        expect((await app.request(path, { method: 'POST' })).status).toBe(403)
+        machine = { ...machine, namespace: 'default', active: false }
+        expect((await app.request(path, { method: 'POST' })).status).toBe(503)
+        machine = baseMachine
+        expect((await app.request(path, { method: 'POST' })).status).toBe(409)
+        expect(pingMachine.mock.calls).toEqual([['machine-1', 'default']])
+    })
+
     describe('usage query routes', () => {
         function createUsageApp(engine: Partial<SyncEngine>, namespace = 'default', machineNamespace = namespace) {
             const usageMachine = createMachine({

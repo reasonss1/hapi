@@ -7,6 +7,13 @@ import { getManagedAgentCommand, getPinnedManagedAgentCommand } from '@/agent/ma
 
 const windowsPath = path.win32;
 
+export const MIN_SHARED_CODEX_VERSION = '0.154.0';
+
+export function isSharedCodexVersion(version: string): boolean {
+    const match = /^(\d+)\.(\d+)\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/.exec(version);
+    return Boolean(match && (Number(match[1]) > 0 || Number(match[2]) >= 154));
+}
+
 export interface CodexCommand {
     command: string;
     args: string[];

@@ -60,6 +60,42 @@ async function complete(service: AgentToolUpdateService) {
 }
 
 describe('AgentToolUpdateService', () => {
+    it('reuses a compatible Codex without contacting npm or changing the installation', async () => {
+        const f = await fixture({ toolIds: ['codex'], probeVersion: async () => 'codex-cli 0.154.0' })
+        await expect(f.service.ensureCodexInstalled()).resolves.toBe('0.154.0')
+        expect(f.fetchLatest).not.toHaveBeenCalled()
+        expect(f.install).not.toHaveBeenCalled()
+        expect(getManagedAgentCommand('codex', f.env)).toBeNull()
+    })
+
+    it.skipIf(!['x64', 'arm64'].includes(process.arch))('provisions a native Codex for a fresh device', async () => {
+        const cpu = process.arch === 'x64' ? 'x86_64' : 'aarch64'
+        const packageRoot = join('node_modules', '@openai', 'codex', 'node_modules', '@openai', `codex-linux-${process.arch}`)
+        const nativePath = join(packageRoot, 'vendor', `${cpu}-unknown-linux-musl`, 'bin', 'codex')
+        const install = vi.fn(async (_packageName: string, _version: string, directory: string) => {
+            const binary = join(directory, nativePath)
+            await mkdir(join(binary, '..'), { recursive: true })
+            await writeFile(binary, '#!/bin/sh\nprintf "codex-cli 2.0.0\\n"\n', { mode: 0o755 })
+        })
+        const f = await fixture({
+            toolIds: ['codex'], platform: 'linux', resolveCommand: () => null,
+            probeVersion: async () => 'codex-cli 2.0.0', install
+        })
+        await expect(f.service.ensureCodexInstalled()).resolves.toBe('2.0.0')
+        expect(install).toHaveBeenCalledOnce()
+        expect(install.mock.calls[0].slice(0, 2)).toEqual(['@openai/codex', '2.0.0'])
+        expect(getManagedAgentCommand('codex', f.env)).toBe(join(install.mock.calls[0][2], nativePath))
+    })
+
+    it('leaves an explicitly configured outdated Codex for the operator to update', async () => {
+        const f = await fixture({
+            toolIds: ['codex'], env: { HAPI_CODEX_APP_SERVER_BIN: '/configured/codex' },
+            probeVersion: async () => 'codex-cli 0.153.0'
+        })
+        await expect(f.service.ensureCodexInstalled()).rejects.toThrow('HAPI_CODEX_APP_SERVER_BIN')
+        expect(f.install).not.toHaveBeenCalled()
+    })
+
     it('reads versions locally and checks the registry only on request', async () => {
         const f = await fixture()
         expect(codex(await f.service.getStatus())).toMatchObject({ installedVersion: '1.0.0', latestVersion: null, canUpdate: false })

@@ -6514,6 +6514,10 @@ export class SyncEngine {
         return await this.rpcGateway.checkPathsExist(machineId, paths)
     }
 
+    async pingMachine(machineId: string, namespace: string): ReturnType<RpcGateway['pingMachine']> {
+        return await this.rpcGateway.pingMachine(machineId, namespace)
+    }
+
     async getAgentTools(machineId: string, refresh = false): ReturnType<RpcGateway['getAgentTools']> {
         return await this.rpcGateway.getAgentTools(machineId, refresh)
     }

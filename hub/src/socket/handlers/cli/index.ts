@@ -176,7 +176,7 @@ export function registerCliHandlers(socket: CliSocketWithData, deps: CliHandlers
         socket.emit('error', { message, code: reason, scope, id })
     }
 
-    registerRpcHandlers(socket, rpcRegistry, authorizedMachineId)
+    registerRpcHandlers(socket, rpcRegistry, authorizedMachineId, auth?.clientType === 'machine-scoped')
     registerSessionHandlers(socket, {
         store,
         resolveSessionAccess,

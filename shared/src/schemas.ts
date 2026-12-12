@@ -818,6 +818,7 @@ export const MachineMetadataSchema = z.object({
     happyHomeDir: z.string().optional(),
     happyLibDir: z.string().optional(),
     workspaceRoots: z.array(z.string()).optional(),
+    runnerWorkingDirectory: z.string().min(1).optional(),
     /** Machine-scoped RPC capability ids this runner registers (see runnerCapabilities). */
     capabilities: z.array(z.string()).optional(),
     /** CLI binary/package mtime when this runner process started. */

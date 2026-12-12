@@ -93,6 +93,26 @@ export function createMachinesRoutes(
         return c.json({ machines })
     })
 
+    app.post('/machines/:id/ping', async (c) => {
+        const engine = getSyncEngine()
+        if (!engine) return c.json({ error: 'Not connected' }, 503)
+        const machine = requireMachine(c, engine, c.req.param('id'))
+        if (machine instanceof Response) return machine
+        if (!machine.active) return c.json({ error: 'Machine offline', code: 'machine_offline' }, 503)
+        if (!machine.metadata?.capabilities?.includes(MACHINE_CAPABILITIES.PingMachine)) {
+            return c.json({ error: 'Upgrade this Runner to measure latency', code: 'runner_upgrade_required' }, 409)
+        }
+        try {
+            c.header('Cache-Control', 'no-store')
+            return c.json(await engine.pingMachine(machine.id, machine.namespace))
+        } catch (error) {
+            if (error instanceof RpcTargetMissingError) {
+                return c.json({ error: 'Runner connection unavailable', code: RPC_TARGET_MISSING_ERROR_CODE }, 503)
+            }
+            return c.json({ error: 'Runner ping failed' }, 502)
+        }
+    })
+
     app.delete('/machines/:id', async (c) => {
         const engine = getSyncEngine()
         if (!engine) return c.json({ error: 'Not connected' }, 503)

@@ -89,6 +89,18 @@ export const runnerCommand: CommandDefinition = {
         const workspaceRoots = extractWorkspaceRootArgs(mutableArgs)
         const runnerSubcommand = mutableArgs[0]
 
+        if (runnerSubcommand === 'install-codex') {
+            const { AgentToolUpdateService } = await import('@/agent/agentToolUpdates')
+            try {
+                const version = await new AgentToolUpdateService({ toolIds: ['codex'] }).ensureCodexInstalled()
+                console.log(`Codex ${version} is ready.`)
+            } catch (error) {
+                console.error(error instanceof Error ? error.message : 'Codex setup failed.')
+                process.exit(1)
+            }
+            return
+        }
+
         if (runnerSubcommand === 'list') {
             try {
                 const sessions = await listRunnerSessions()
@@ -203,6 +215,7 @@ ${chalk.bold('Usage:')}
   hapi runner stop               Stop the runner (sessions stay alive)
   hapi runner status             Show runner status
   hapi runner list               List active sessions
+  hapi runner install-codex      Prepare Codex for this Runner
 
 ${chalk.bold('Options:')}
   --workspace-root <path>        Restrict the runner to this directory.

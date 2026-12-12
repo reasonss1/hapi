@@ -14,9 +14,9 @@ function installCommand(hubUrl: string, code?: string): string {
         'set -e',
         'work=$(mktemp -d)',
         `trap 'rm -rf -- "$work"' EXIT`,
-        'script="$work/install-hapi-runner.cjs"',
-        'curl -fsS -o "$script" -- "$1/install-hapi-runner.cjs"',
-        'node "$script" "$@"',
+        'script="$work/install-hapi-runner.sh"',
+        'if command -v curl >/dev/null 2>&1; then status=$(curl -q -fsS --globoff --connect-timeout 15 --max-time 60 -w "%{http_code}" -o "$script" -- "$1/install-hapi-runner.sh"); test "$status" = 200; elif command -v wget >/dev/null 2>&1; then wget --no-config -q --max-redirect=0 --timeout=15 --tries=2 -O "$script" -- "$1/install-hapi-runner.sh"; else echo "Install curl or wget to download the HAPI installer." >&2; exit 1; fi',
+        'bash "$script" "$@"',
     ].join('; ')
 
     return `bash -c ${shellQuote(steps)} hapi-install ${shellQuote(hubUrl)}${code ? ` ${shellQuote(code)}` : ''}`

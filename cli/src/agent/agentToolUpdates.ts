@@ -12,7 +12,7 @@ import {
 } from '@hapi/protocol/agentTools'
 import { withSettingsFileLock } from '@hapi/protocol/settingsFileLock'
 import { getDefaultClaudeCodePath } from '@/claude/sdk/utils'
-import { resolveCodexCommand } from '@/codex/utils/codexExecutable'
+import { isSharedCodexVersion, MIN_SHARED_CODEX_VERSION, resolveCodexCommand } from '@/codex/utils/codexExecutable'
 import { getProcessStartMarker, isProcessAlive } from '@/utils/process'
 import { resolveExecutable } from './agentLaunchCommand'
 import {
@@ -388,6 +388,58 @@ export class AgentToolUpdateService {
         return this.snapshot()
     }
 
+    /** Provision a private Codex on a newly enrolled Runner, or reuse its compatible CLI. */
+    async ensureCodexInstalled(): Promise<string> {
+        const id = 'codex'
+        const tool = this.tools.get(id)
+        if (!tool) throw new Error('Codex provisioning is unavailable.')
+        const current = this.resolveCommand(id)
+        const installed = current ? await this.probe(current, TOOLS[id].versionArgs).catch(() => null) : null
+        if (installed && isSharedCodexVersion(installed)) return installed
+        if (this.configuredCommand(id)) {
+            throw new Error(`HAPI_CODEX_APP_SERVER_BIN must point to a working Codex >= ${MIN_SHARED_CODEX_VERSION}.`)
+        }
+
+        if (!['linux', 'darwin'].includes(this.platform) || !['x64', 'arm64'].includes(process.arch)) {
+            throw new Error(`Install Codex >= ${MIN_SHARED_CODEX_VERSION} for this platform and run setup again.`)
+        }
+        if (!resolveExecutable('npm', { platform: this.platform, pathValue: this.env.PATH })) {
+            throw new Error('npm is required to install Codex. Install Node.js with npm and run setup again.')
+        }
+
+        const version = await this.latest(TOOLS.codex.packageName!).catch(() => null)
+        if (!version || !isSharedCodexVersion(version)) {
+            throw new Error(`Could not find a compatible Codex release. Check access to registry.npmjs.org or install Codex >= ${MIN_SHARED_CODEX_VERSION}.`)
+        }
+        await this.performUpdate(id, version, true)
+        if (tool.state === 'updated' && tool.installedVersion && isSharedCodexVersion(tool.installedVersion)) {
+            return tool.installedVersion
+        }
+        if (tool.reason === 'disk_space') throw new Error('Free at least 1 GiB in the HAPI profile filesystem and run setup again.')
+        if (tool.reason === 'update_in_progress') throw new Error('Another tool install is running. Wait for it to finish and run setup again.')
+        if (tool.reason === 'permission_denied') throw new Error('Ensure the Runner user can write its HAPI profile and run setup again.')
+        throw new Error(`Codex installation failed. Check npm registry access or install Codex >= ${MIN_SHARED_CODEX_VERSION} and run setup again.`)
+    }
+
+    private async codexNativeCommand(directory: string): Promise<string | undefined> {
+        const arch = process.arch
+        if ((this.platform !== 'linux' && this.platform !== 'darwin') || (arch !== 'arm64' && arch !== 'x64')) return undefined
+        const cpu = arch === 'x64' ? 'x86_64' : 'aarch64'
+        const target = this.platform === 'linux' ? `${cpu}-unknown-linux-musl` : `${cpu}-apple-darwin`
+        const modules = join(directory, 'node_modules', '@openai')
+        const platformPackage = `codex-${this.platform}-${arch}`
+        const codexPackage = join(modules, 'codex')
+        // npm may hoist the optional platform package or install it under its
+        // parent. Older releases shipped the corresponding vendor files inline.
+        for (const root of [join(codexPackage, 'node_modules', '@openai', platformPackage), join(modules, platformPackage), codexPackage]) {
+            for (const location of [join('bin', 'codex'), 'codex']) {
+                const command = join(root, 'vendor', target, location)
+                if (await stat(command).then(value => value.isFile(), () => false)) return command
+            }
+        }
+        return undefined
+    }
+
     private async install(packageName: string, version: string, directory: string): Promise<void> {
         if (this.options.install) return this.options.install(packageName, version, directory)
         const npm = resolveExecutable('npm', { pathValue: this.env.PATH })
@@ -415,7 +467,7 @@ export class AgentToolUpdateService {
         await access(command, constants.X_OK)
     }
 
-    private async performUpdate(id: AgentToolId, version: string): Promise<void> {
+    private async performUpdate(id: AgentToolId, version: string, provision = false): Promise<void> {
         const tool = this.tools.get(id)!
         const toolDirectory = getManagedAgentDirectory(id, this.env)
         try {
@@ -425,15 +477,21 @@ export class AgentToolUpdateService {
             await withSettingsFileLock(join(dirname(toolDirectory), 'installation'), async () =>
                 withSettingsFileLock(getManagedAgentManifestPath(id, this.env), async () => {
                 const existing = readManagedAgentTool(id, this.env)
-                if (existing && !isNewerVersion(version, existing.version)) {
+                if (existing && !provision && !isNewerVersion(version, existing.version)) {
                     tool.installedVersion = existing.version
                     tool.state = 'updated'
                     tool.reason = undefined
                     return
                 }
                 const currentCommand = this.resolveCommand(id)
-                const currentVersion = currentCommand ? await this.probe(currentCommand, TOOLS[id].versionArgs) : null
-                if (currentVersion && !isNewerVersion(version, currentVersion)) {
+                const currentVersion = currentCommand
+                    ? await this.probe(currentCommand, TOOLS[id].versionArgs).catch(error => {
+                        if (!provision) throw error
+                        return null
+                    })
+                    : null
+                const canReuse = currentVersion && (provision ? isSharedCodexVersion(currentVersion) : !isNewerVersion(version, currentVersion))
+                if (canReuse) {
                     tool.installedVersion = currentVersion
                     tool.state = 'updated'
                     tool.reason = undefined
@@ -452,7 +510,9 @@ export class AgentToolUpdateService {
                         await this.ensureDiskSpace(toolDirectory)
                         await mkdir(directory, { recursive: true })
                         await this.install(TOOLS[id].packageName!, version, directory)
-                        const command = join(directory, 'node_modules', '.bin', id)
+                        const native = id === 'codex' ? await this.codexNativeCommand(directory) : undefined
+                        if (provision && !native) throw new Error('version_mismatch')
+                        const command = native ?? join(directory, 'node_modules', '.bin', id)
                         await this.validateCandidate(directory, command)
                         if (await this.probe(command, TOOLS[id].versionArgs) !== version) throw new Error('version_mismatch')
                         // Manifest lives on the same filesystem. rename makes

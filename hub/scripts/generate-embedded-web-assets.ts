@@ -3,6 +3,7 @@ import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const MIME_TYPES: Record<string, string> = {
+    '.cjs': 'text/javascript; charset=utf-8',
     '.css': 'text/css; charset=utf-8',
     '.gif': 'image/gif',
     '.html': 'text/html; charset=utf-8',
@@ -14,6 +15,7 @@ const MIME_TYPES: Record<string, string> = {
     '.map': 'application/json; charset=utf-8',
     '.mjs': 'text/javascript; charset=utf-8',
     '.otf': 'font/otf',
+    '.sh': 'text/plain; charset=utf-8',
     '.png': 'image/png',
     '.svg': 'image/svg+xml',
     '.ttf': 'font/ttf',

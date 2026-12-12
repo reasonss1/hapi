@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { z } from 'zod';
-import { resolveCodexCommand, resolveSelectedCodexCommand, type CodexCommand } from '../utils/codexExecutable';
+import { isSharedCodexVersion, MIN_SHARED_CODEX_VERSION, resolveCodexCommand, resolveSelectedCodexCommand, type CodexCommand } from '../utils/codexExecutable';
 import { parseCodexCliOverrides, stripCodexCliOverrides } from '../utils/codexCliOverrides';
 import { resolveCodexPermissionModeConfig } from '../utils/permissionModeConfig';
 import { resolveModelCatalogArgs } from '../utils/modelCatalog';
@@ -37,9 +37,9 @@ export function resolveSharedCodex(options?: Pick<SharedLaunchOptions, 'startedB
     const command = override ? resolveSelectedCodexCommand(override) : resolveCodexCommand();
     const version = execFileSync(command.command, [...command.args, '--version'], {
         encoding: 'utf8', timeout: 10_000, windowsHide: true
-    }).match(/codex-cli (\d+)\.(\d+)\.(\d+)/);
-    if (!version || Number(version[1]) === 0 && Number(version[2]) < 154) {
-        throw new Error('Shared sessions require Codex >= 0.154.0. Upgrade the Codex executable on PATH.');
+    }).match(/codex-cli (\d+\.\d+\.\d+)/);
+    if (!version || !isSharedCodexVersion(version[1])) {
+        throw new Error(`Shared sessions require Codex >= ${MIN_SHARED_CODEX_VERSION}. Upgrade the Codex executable on PATH.`);
     }
     return command;
 }

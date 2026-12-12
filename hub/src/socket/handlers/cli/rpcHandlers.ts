@@ -14,7 +14,8 @@ const rpcUnregisterSchema = z.object({
 export function registerRpcHandlers(
     socket: CliSocketWithData,
     rpcRegistry: RpcRegistry,
-    authorizedMachineId: string | null
+    authorizedMachineId: string | null,
+    machineScoped = false
 ): void {
     socket.on('rpc-register', (data: unknown) => {
         const parsed = rpcRegisterSchema.safeParse(data)
@@ -23,10 +24,14 @@ export function registerRpcHandlers(
         }
         // Only the authenticated target machine may receive uploaded Skills and
         // MCP configuration. A socket in another namespace cannot claim the RPC.
-        const suffix = `:${RPC_METHODS.ManagePlugins}`
-        if (parsed.data.method.endsWith(suffix)
-            && (!authorizedMachineId || parsed.data.method !== `${authorizedMachineId}${suffix}`)) return
-        rpcRegistry.register(socket, parsed.data.method)
+        const method = parsed.data.method
+        const pluginSuffix = `:${RPC_METHODS.ManagePlugins}`
+        if (method.endsWith(pluginSuffix)
+            && (!authorizedMachineId || method !== `${authorizedMachineId}${pluginSuffix}`)) return
+        const pingSuffix = `:${RPC_METHODS.PingMachine}`
+        if (method.endsWith(pingSuffix)
+            && (!machineScoped || !authorizedMachineId || method !== `${authorizedMachineId}${pingSuffix}`)) return
+        rpcRegistry.register(socket, method)
     })
 
     socket.on('rpc-unregister', (data: unknown) => {

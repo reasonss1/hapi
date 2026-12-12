@@ -10,9 +10,10 @@ import { forgetMachineLabel, getMachineTitle } from '@/hooks/useMachineLabels'
 import { forgetSessionListMachineFilter } from '@/hooks/useSessionListMachineFilter'
 import { queryKeys } from '@/lib/query-keys'
 import { MachineDetails } from '@/components/settings/MachineDetails'
+import { MachinePing } from '@/components/settings/MachinePing'
 import { MachineAgentTools } from '@/components/settings/MachineAgentTools'
 import { RunnerEnrollment } from '@/components/settings/RunnerEnrollment'
-import { SettingsPageContent, SettingsSection } from '@/components/settings/SettingsPrimitives'
+import { ChevronRightIcon, SettingsPageContent, SettingsSection } from '@/components/settings/SettingsPrimitives'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 
 function MachineRow(props: { api: ApiClient | null; machine: ManagedMachine }) {
@@ -154,8 +155,21 @@ function MachineRow(props: { api: ApiClient | null; machine: ManagedMachine }) {
                     {t('settings.machines.delete')}
                 </button>
             </div>
-            {!props.machine.sessionOnly ? <MachineDetails machine={props.machine} /> : null}
-            {!props.machine.sessionOnly ? <MachineAgentTools api={props.api} machine={props.machine} /> : null}
+            {!props.machine.sessionOnly ? (
+                <details className="group mt-2">
+                    <summary
+                        aria-label={t('settings.machines.detailsNamed', { name: label })}
+                        className="flex cursor-pointer list-none items-center gap-2 rounded-md px-2 py-1.5 text-sm text-[var(--app-hint)] hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)] [&::-webkit-details-marker]:hidden"
+                    >
+                        <ChevronRightIcon className="h-4 w-4 shrink-0 group-open:rotate-90" />
+                        {t('settings.machines.details')}
+                    </summary>
+                    <MachineDetails machine={props.machine}>
+                        <MachinePing api={props.api} machine={props.machine} />
+                    </MachineDetails>
+                    <MachineAgentTools api={props.api} machine={props.machine} />
+                </details>
+            ) : null}
             {error ? <div role="alert" className="mt-1 text-xs text-red-600 dark:text-red-400">{error}</div> : null}
             <ConfirmDialog
                 isOpen={confirmDelete}

@@ -1,12 +1,25 @@
+import type { ReactNode } from 'react'
 import type { Machine } from '@/types/api'
 import { MACHINE_HEALTH_BAR_FILL_CLASS, presentMachineHealth } from '@/lib/machineHealth'
 import { useTranslation } from '@/lib/use-translation'
 
-export function MachineDetails({ machine }: { machine: Machine }) {
+function directoryKey(path: string, windows: boolean): string {
+    return windows ? path.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase() : path.replace(/\/+$/, '')
+}
+
+export function MachineDetails({ machine, children }: { machine: Machine; children?: ReactNode }) {
     const { t, locale } = useTranslation()
     const health = machine.health
     const presentation = presentMachineHealth(health, machine.metadata?.platform)
-    const roots = [...new Set(machine.metadata?.workspaceRoots?.filter(root => root.trim().length > 0) ?? [])]
+    const windows = machine.metadata?.platform === 'win32'
+    const roots = new Map<string, string>()
+    for (const root of machine.metadata?.workspaceRoots ?? []) {
+        const key = directoryKey(root, windows)
+        if (root.trim() && !roots.has(key)) roots.set(key, root)
+    }
+    const workingDirectory = machine.metadata?.runnerWorkingDirectory
+    const workingDirectoryKey = workingDirectory?.trim() ? directoryKey(workingDirectory, windows) : null
+    const runnerDirectoryLabel = t('settings.machines.runnerWorkingDirectory')
     const reportedAt = health ? new Date(health.collectedAt) : null
     const hasTimestamp = reportedAt && Number.isFinite(reportedAt.getTime())
     const hasMetrics = Boolean(presentation?.metrics.length || health?.cpuCount || presentation?.loadDetail || presentation?.uptimeDetail)
@@ -70,14 +83,26 @@ export function MachineDetails({ machine }: { machine: Machine }) {
             </section>
             <section aria-label={t('settings.machines.workspaces')} className="border-t border-[var(--app-border)] pt-3">
                 <h3 className="mb-2 font-medium text-[var(--app-fg)]">
-                    {t('settings.machines.workspaces')}{roots.length > 0 ? ` (${roots.length})` : ''}
+                    {t('settings.machines.workspaces')}{roots.size > 0 ? ` (${roots.size})` : ''}
                 </h3>
-                {roots.length > 0 ? (
+                {roots.size > 0 ? (
                     <ul className="space-y-1.5">
-                        {roots.map(root => <li key={root}><code className="block break-all text-[var(--app-fg)]">{root}</code></li>)}
+                        {[...roots].map(([key, root]) => (
+                            <li key={key} className="flex flex-wrap items-baseline gap-x-2">
+                                <code className="break-all text-[var(--app-fg)]">{root}</code>
+                                {key === workingDirectoryKey ? <span className="text-[var(--app-hint)]">{runnerDirectoryLabel}</span> : null}
+                            </li>
+                        ))}
                     </ul>
                 ) : <p className="text-[var(--app-hint)]">{t('settings.machines.noWorkspaces')}</p>}
+                {workingDirectoryKey !== null && !roots.has(workingDirectoryKey) ? (
+                    <dl className="mt-2">
+                        <dt className="mb-0.5 text-[var(--app-hint)]">{runnerDirectoryLabel}</dt>
+                        <dd><code className="break-all text-[var(--app-fg)]">{workingDirectory}</code></dd>
+                    </dl>
+                ) : null}
             </section>
+            {children}
         </div>
     )
 }

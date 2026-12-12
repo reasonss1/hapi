@@ -347,3 +347,58 @@ describe('RpcGateway preview boundary error surfacing', () => {
             .resolves.toEqual({ nativeTurnId: 'turn-2', cutBeforeLocalId: 'u2' })
     })
 })
+
+describe('device Ping', () => {
+    it('measures five authenticated round trips and coalesces overlapping requests', async () => {
+        const calls: Array<{ event: string; method: string; params: string; timeoutMs: number }> = []
+        const registry = new RpcRegistry()
+        const expectedMethod = `machine-1:${RPC_METHODS.PingMachine}`
+        const socket = {
+            id: 'runner', connected: true, data: { namespace: 'default' },
+            timeout(timeoutMs: number) {
+                return {
+                    async emitWithAck(event: string, { method, params }: { method: string; params: string }) {
+                        calls.push({ event, method, params, timeoutMs })
+                        if (calls.length === 2) throw new Error('operation has timed out')
+                        return '"pong"'
+                    }
+                }
+            }
+        }
+        registry.register(socket as unknown as Socket, expectedMethod)
+        const io = { of: () => ({ sockets: new Map([['runner', socket]]) }) } as unknown as Server
+        const gateway = new RpcGateway(io, registry)
+        await expect(gateway.pingMachine('machine-1', 'another')).rejects.toBeInstanceOf(RpcTargetMissingError)
+        const first = gateway.pingMachine('machine-1', 'default')
+        const second = gateway.pingMachine('machine-1', 'default')
+        const result = await first
+
+        expect(await second).toEqual(result)
+        expect(calls).toEqual(Array(5).fill({ event: 'rpc-request', method: expectedMethod, params: '{}', timeoutMs: 1500 }))
+        expect(result.samples[1]).toBeNull()
+        expect(result.samples.filter(value => value !== null)).toHaveLength(4)
+        expect(result.minMs).toBeGreaterThanOrEqual(0)
+        expect(result.averageMs).toBeGreaterThanOrEqual(result.minMs!)
+        expect(result.maxMs).toBeGreaterThanOrEqual(result.averageMs!)
+        expect(result.jitterMs).toBeGreaterThanOrEqual(0)
+    })
+
+    it('marks remaining samples unanswered when the selected Runner disconnects', async () => {
+        const registry = new RpcRegistry()
+        const socket = {
+            id: 'runner', connected: true, data: { namespace: 'default' },
+            timeout: () => ({ emitWithAck: async () => {
+                socket.connected = false
+                return '"pong"'
+            } })
+        }
+        registry.register(socket as unknown as Socket, `machine-1:${RPC_METHODS.PingMachine}`)
+        const io = { of: () => ({ sockets: new Map([['runner', socket]]) }) } as unknown as Server
+        const gateway = new RpcGateway(io, registry)
+        const result = await gateway.pingMachine('machine-1', 'default')
+
+        expect(result.samples).toEqual([expect.any(Number), null, null, null, null])
+        expect(result.jitterMs).toBeNull()
+        await expect(gateway.pingMachine('machine-1', 'default')).rejects.toBeInstanceOf(RpcTargetMissingError)
+    })
+})

@@ -1216,6 +1216,16 @@ export type PathExistsResponse = {
 
 export type MachinePathsExistsResponse = PathExistsResponse
 
+/** Hub-to-Runner round trips. A null sample did not return an acknowledgement. */
+export type MachinePingResponse = {
+    samples: Array<number | null>
+    averageMs: number | null
+    minMs: number | null
+    maxMs: number | null
+    /** Population standard deviation of the successful round trips. */
+    jitterMs: number | null
+}
+
 /** Requests served by the long-lived runner for archived-session file access. */
 export type WorkspaceReadFileRequest = {
     cwd: string

@@ -18,3 +18,21 @@ it('only lets the authenticated runner register for its plugin operations', () =
     connect('session-socket', null)(method)
     expect(registry.getSocketIdForMethod(method)).toBe('runner-socket')
 })
+
+it('only lets the authenticated machine-scoped socket register its own Ping handler', () => {
+    const registry = new RpcRegistry()
+    function register(id: string, machineId: string | null, machineScoped: boolean) {
+        const socket = {
+            id,
+            on: (event: string, callback: (data: unknown) => void) => {
+                if (event === 'rpc-register') callback({ method: `selected:${RPC_METHODS.PingMachine}` })
+            }
+        }
+        registerRpcHandlers(socket as unknown as CliSocketWithData, registry, machineId, machineScoped)
+    }
+    register('selected-runner', 'selected', true)
+    register('wrong-machine', 'different', true)
+    register('wrong-scope', 'selected', false)
+    register('no-machine', null, true)
+    expect(registry.getSocketIdForMethod(`selected:${RPC_METHODS.PingMachine}`)).toBe('selected-runner')
+})

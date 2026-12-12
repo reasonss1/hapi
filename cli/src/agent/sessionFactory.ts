@@ -98,8 +98,15 @@ export function buildMachineMetadata(options?: {
     if (!options?.asRunner) {
         return base
     }
+    let runnerWorkingDirectory: string | undefined
+    try {
+        runnerWorkingDirectory = process.cwd()
+    } catch {
+        // A deleted working directory must not prevent the Runner from registering.
+    }
     return {
         ...base,
+        runnerWorkingDirectory,
         capabilities: [...CURRENT_MACHINE_CAPABILITIES],
         ...(typeof startedCliMtimeMs === 'number' ? { startedCliMtimeMs } : {}),
         ...(typeof installedCliMtimeMs === 'number' ? { installedCliMtimeMs } : {}),

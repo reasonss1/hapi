@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@/api/client'
 import { I18nProvider } from '@/lib/i18n-context'
 import type { Machine } from '@/types/api'
 import { queryKeys } from '@/lib/query-keys'
@@ -8,6 +9,7 @@ import SettingsMachinesPage from '@/routes/settings/machines'
 
 const renameMachineMock = vi.fn()
 const deleteMachineMock = vi.fn()
+const pingMachineMock = vi.fn()
 const machinesMock = vi.fn()
 const createRunnerEnrollmentMock = vi.fn()
 const canCreateRunnerEnrollment = vi.fn()
@@ -16,7 +18,11 @@ const baseUrlMock = vi.fn()
 
 vi.mock('@/lib/app-context', () => ({
     useAppContext: () => ({
-        api: { renameMachine: renameMachineMock, deleteMachine: deleteMachineMock },
+        api: {
+            renameMachine: renameMachineMock,
+            deleteMachine: deleteMachineMock,
+            pingMachine: pingMachineMock,
+        },
         baseUrl: baseUrlMock(),
         createRunnerEnrollment: canCreateRunnerEnrollment() ? createRunnerEnrollmentMock : undefined,
     }),
@@ -57,6 +63,12 @@ function renderPage() {
     return { ...view, queryClient }
 }
 
+function openDetails(name = 'workstation.local') {
+    const summary = screen.getByLabelText(`Device details for ${name}`)
+    fireEvent.click(summary)
+    return summary.parentElement as HTMLDetailsElement
+}
+
 function startEditing(name: string) {
     fireEvent.click(screen.getByRole('button', { name: `Rename ${name}` }))
     return screen.getByRole('textbox')
@@ -90,6 +102,8 @@ describe('SettingsMachinesPage', () => {
         const command = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'HAPI 安装命令' })
         expect(command.value).toContain('https://hub.example.test')
         expect(command.value).toContain('test-enrollment-code')
+        expect(command.value).toContain('/install-hapi-runner.sh')
+        expect(screen.getByText(/按需补齐 Node.js 和 Codex/)).toBeTruthy()
         expect(screen.getByText(/10 分钟内有效/)).toBeTruthy()
         expect(createRunnerEnrollmentMock).toHaveBeenCalledOnce()
         expect(copyToClipboardMock).not.toHaveBeenCalled()
@@ -146,19 +160,89 @@ describe('SettingsMachinesPage', () => {
 
         expect(screen.getByRole('button', { name: 'Rename workstation.local' })).toBeTruthy()
         expect(screen.getByText('workstation.local · linux')).toBeTruthy()
-        expect(screen.getByText('HAPI runner 1.0.0')).toBeTruthy()
+        const details = openDetails()
+        expect(within(details).getByText('HAPI runner 1.0.0')).toBeTruthy()
     })
 
-    it('shows performance and registered work directories on each device row', () => {
+    it('reveals performance and directories from the collapsed device details', () => {
         machinesMock.mockReturnValue([makeMachine({
             health: { collectedAt: Date.now(), cpuCount: 8, cpuPercent: 25, memoryPercent: 60 },
-            metadata: { host: 'workstation.local', platform: 'linux', happyCliVersion: '1.0.0', workspaceRoots: ['/projects/first', '/projects/second'] },
+            metadata: {
+                host: 'workstation.local', platform: 'linux', happyCliVersion: '1.0.0',
+                workspaceRoots: ['/projects/first', '/projects/second'],
+                runnerWorkingDirectory: '/runner',
+            },
         })])
         renderPage()
 
-        expect(screen.getByRole('meter', { name: 'CPU' }).getAttribute('aria-valuenow')).toBe('25')
-        expect(screen.getByText('/projects/first')).toBeTruthy()
-        expect(screen.getByText('/projects/second')).toBeTruthy()
+        expect(screen.getByLabelText('Device details for workstation.local').closest('details')?.open).toBe(false)
+        const details = openDetails()
+
+        expect(details.open).toBe(true)
+        expect(within(details).getByRole('meter', { name: 'CPU' }).getAttribute('aria-valuenow')).toBe('25')
+        expect(within(details).getByText('/projects/first')).toBeTruthy()
+        expect(within(details).getByText('/projects/second')).toBeTruthy()
+        expect(within(details).getByText('/runner')).toBeTruthy()
+        expect(within(details).getByText('Runner working directory')).toBeTruthy()
+    })
+
+    it('runs Ping only for the selected online device and reports RTT, jitter and sample timeouts', async () => {
+        machinesMock.mockReturnValue([
+            makeMachine(),
+            makeMachine({ id: 'machine-2', metadata: { host: 'second.local', platform: 'linux', happyCliVersion: '1.0.0' } }),
+        ])
+        pingMachineMock.mockResolvedValueOnce({
+            samples: [20, null, 30, 20, null],
+            averageMs: 23.333, minMs: 20, maxMs: 30, jitterMs: 4.714,
+        })
+        renderPage()
+
+        const details = openDetails('second.local')
+        fireEvent.click(within(details).getByRole('button', { name: 'Ping' }))
+        const status = within(details).getByRole('status')
+        await waitFor(() => expect(within(status).getByText('23.3 ms')).toBeTruthy())
+        expect(within(status).getByText('20–30 ms')).toBeTruthy()
+        expect(within(status).getByText('4.7 ms')).toBeTruthy()
+        expect(within(status).getByText('Samples without acknowledgement')).toBeTruthy()
+        expect(within(status).getByText('2/5')).toBeTruthy()
+        expect(pingMachineMock).toHaveBeenCalledExactlyOnceWith('machine-2')
+    })
+
+    it('reports unavailable RTT values when all Ping samples time out', async () => {
+        pingMachineMock.mockResolvedValueOnce({
+            samples: [null, null, null, null, null],
+            averageMs: null, minMs: null, maxMs: null, jitterMs: null,
+        })
+        renderPage()
+
+        const details = openDetails()
+        fireEvent.click(within(details).getByRole('button', { name: 'Ping' }))
+        const status = within(details).getByRole('status')
+        expect(await within(status).findByText('5/5')).toBeTruthy()
+        expect(within(status).getAllByText('—')).toHaveLength(3)
+    })
+
+    it('disables Ping when the device is offline', () => {
+        machinesMock.mockReturnValue([makeMachine({ active: false })])
+        renderPage()
+
+        const details = openDetails()
+        const ping = within(details).getByRole<HTMLButtonElement>('button', { name: 'Ping' })
+        expect(ping.disabled).toBe(true)
+        fireEvent.click(ping)
+        expect(pingMachineMock).not.toHaveBeenCalled()
+    })
+
+    it.each([
+        [409, 'Update this Runner to use Ping.'],
+        [503, 'The Runner is no longer connected. Try again after it reconnects.'],
+    ])('reports HTTP %s as an actionable Ping error', async (status, message) => {
+        pingMachineMock.mockRejectedValueOnce(new ApiError('Ping error', status))
+        renderPage()
+
+        const details = openDetails()
+        fireEvent.click(within(details).getByRole('button', { name: 'Ping' }))
+        expect((await within(details).findByRole('alert')).textContent).toBe(message)
     })
 
     it('shows the custom name while keeping the hostname visible', () => {

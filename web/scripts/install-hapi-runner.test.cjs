@@ -13,6 +13,7 @@ const customBuildUrl = hub + '/api/runner-builds/linux-x64'
 
 async function setup(t, {
     running = true, roots = ['/old'], installed = true, saved = true, version = '0.36.5', systemd = null,
+    codexEnrollment = false, sourceStatus = [],
 } = {}) {
     const home = await fs.mkdtemp(join(tmpdir(), 'hapi-enroll-test-'))
     t.after(() => fs.rm(home, { recursive: true, force: true }))
@@ -28,17 +29,23 @@ async function setup(t, {
         startedWithArgv: ['runner', 'start-sync', ...roots.flatMap(root => ['--workspace-root', root])],
     }
     const sandbox = vm.createContext({
-        require, console: { log(message) { output.push(message) }, warn(message) { output.push(message) }, error() {} },
+        require: name => name === 'node:timers/promises' ? { setTimeout: async () => {} } : require(name),
+        console: { log(message) { output.push(message) }, warn(message) { output.push(message) }, error() {} },
         URL, AbortSignal, fetch: async (url, options) => {
             calls.push(['request', url])
             if (url.endsWith('/api/machines?includeOffline=true')) return { ok: true, json: async () => ({ machines: [{ id: 'machine', metadata: { workspaceRoots: roots, happyCliVersion: version } }] }) }
             if (url.endsWith('/api/auth')) return { ok: true, json: async () => ({ token: 'jwt' }) }
             if (url.endsWith('/api/runner-enrollment/redeem')) return { ok: true, json: async () => ({ accessToken: 'saved-token' }) }
+            if (url.endsWith('/api/codex-sources')) {
+                assert.equal(options.headers.Authorization, 'Bearer jwt')
+                assert(sourceStatus.length > 0, 'unexpected source status request')
+                return { ok: true, json: async () => sourceStatus.shift() }
+            }
             throw new Error('Unexpected request: ' + url)
         },
         process: { platform: 'linux', arch: 'x64', versions: { node: '22.0.0' }, argv: ['node', 'installer', hub, 'expired-code'],
             env: { HAPI_HOME: home }, cwd: () => cwd, stdin: { isTTY: false } },
-        setInterval, clearInterval, calls, state, roots, installed, isRunning: running, systemd,
+        setInterval, clearInterval, calls, state, roots, installed, isRunning: running, systemd, codexEnrollment,
     })
     vm.runInContext(source.slice(0, source.lastIndexOf('\nmain().catch')), sandbox)
     vm.runInContext(`
@@ -49,7 +56,12 @@ async function setup(t, {
             supervisedRestart: systemd?.owned } });
         restartableExecutable = async () => '/existing/hapi';
         installedRunner = async () => installed ? '/existing/hapi' : null;
-        hubHealth = async () => { calls.push(['health']); return { appVersion: '0.36.5' }; };
+        hubHealth = async () => {
+            calls.push(['health']);
+            return { appVersion: '0.36.5', capabilities: { codexEnrollment } };
+        };
+        run = async (runner, args) => { calls.push(['run', runner, args]); };
+        exposeRunnerCommand = async () => { calls.push(['expose']); };
         installNpmRunner = async () => { calls.push(['install']); return '/new/hapi'; };
         stopManagedRunner = async () => { calls.push(['stop']); isRunning = false; };
         startAndVerify = async (runner, context, flags, custom, options) => {
@@ -69,7 +81,7 @@ async function setup(t, {
             restore: async (_home, prior) => { calls.push(['service-restore']); Object.assign(systemd, prior); },
             ensureBoot: async () => { calls.push(['linger']); return systemd.linger === true; },
         });
-        globalThis.api = { main, authenticate };
+        globalThis.api = { main, authenticate, waitForCodexSource };
     `, sandbox)
     return { home, cwd, calls, output, api: sandbox.api, sandbox }
 }
@@ -123,6 +135,53 @@ async function customBuildFixture(t, {
     `, fixture.sandbox)
     return { ...fixture, active, old, staged, artifactBytes }
 }
+
+test('fresh setup prepares Codex before starting Runner and waits for its source receipt', async t => {
+    const active = { sourceId: 'source', version: 3 }
+    const device = { id: 'machine', online: true, supportsSync: true }
+    const { api, calls, output, sandbox, home } = await setup(t, {
+        running: false, installed: false, saved: false, codexEnrollment: true,
+        sourceStatus: [
+            { active, devices: [{ ...device, status: 'pending' }] },
+            { active, devices: [{ ...device, status: 'synced' }] }
+        ]
+    })
+    sandbox.markMachineReady = async () => {
+        const path = join(home, 'settings.json')
+        const settings = JSON.parse(await fs.readFile(path, 'utf8'))
+        await fs.writeFile(path, JSON.stringify({ ...settings, machineId: 'machine' }))
+    }
+    vm.runInContext(`
+        const verify = startAndVerify;
+        startAndVerify = async (...args) => { await verify(...args); await markMachineReady(); };
+    `, sandbox)
+    await api.main()
+    assert.deepEqual(calls.filter(([method, url]) => method === 'run' || method === 'start' || url === hub + '/api/codex-sources')
+        .map(([method, value]) => [method, value]), [
+        ['run', '/new/hapi'],
+        ['start', '/new/hapi'],
+        ['request', hub + '/api/codex-sources'],
+        ['request', hub + '/api/codex-sources']
+    ])
+    assert(calls.some(([method, url]) => method === 'request' && url === hub + '/api/runner-enrollment/redeem'))
+    assert.equal(calls.find(([method]) => method === 'run')[2].join(' '), 'runner install-codex')
+    assert(output.some(message => message.startsWith('Codex source synced.')))
+})
+
+test('a device with no active source stays enrolled, and failed writes report how to retry', async t => {
+    const { api, calls, output, home } = await setup(t, {
+        sourceStatus: [
+            { active: null, devices: [] },
+            { active: { version: 1 }, devices: [{ id: 'machine', online: true, supportsSync: true, status: 'failed' }] }
+        ]
+    })
+    const context = { hub, jwt: 'jwt', accessToken: 'saved-token', settingsPath: join(home, 'settings.json') }
+    await api.waitForCodexSource({ ...context, accessToken: 'saved-token:other' })
+    assert.equal(calls.length, 0)
+    await api.waitForCodexSource(context)
+    assert(output.some(message => message.startsWith('No Codex source')))
+    await assert.rejects(api.waitForCodexSource(context), /could not save the Codex source/)
+})
 
 test('first install passes the actual working directory to Runner and persists it', async t => {
     const h = await setup(t, { running: false, installed: false, saved: false, roots: [] })

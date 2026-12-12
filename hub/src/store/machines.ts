@@ -52,6 +52,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 export const RUNNER_ADVERTISED_METADATA_KEYS = [
     'capabilities',
     'supervisedRestart',
+    'runnerWorkingDirectory',
     'startedCliMtimeMs',
     'installedCliMtimeMs',
 ] as const

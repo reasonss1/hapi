@@ -47,6 +47,7 @@ import type {
     GrokModelsResponse,
     KimiModelsResponse,
     KimiReasoningEffortResponse,
+    MachinePingResponse,
     GrokReasoningEffortResponse,
     ListDirectoryResponse,
     ListCodexSessionsRpcResponse,
@@ -71,13 +72,16 @@ import type {
     WorkspaceGitDiffFileRequest,
     WorkspaceRipgrepRequest
 } from '@hapi/protocol/apiTypes'
-import type { Server } from 'socket.io'
+import type { Server, Socket } from 'socket.io'
 import type { RpcRegistry } from '../socket/rpcRegistry'
 
 const MODEL_LIST_RPC_TIMEOUT_MS = 120_000
 // Codex can spend 30s awaiting startup after preflight and process creation.
 const CODEX_SPAWN_RPC_TIMEOUT_MS = 60_000
 const UPLOAD_CHUNK_RPC_TIMEOUT_MS = 60_000
+const MACHINE_PING_SAMPLES = 5
+const MACHINE_PING_TIMEOUT_MS = 1_500
+const MACHINE_PING_SAMPLE_INTERVAL_MS = 100
 
 export class RunnerStopRpcError extends Error {
     constructor(readonly timedOut: boolean, cause: unknown) {
@@ -167,6 +171,7 @@ export type RpcUsageQuerySettingsResponse = UsageQuerySettingsResponse
 export type RpcUsageQueryResult = UsageQueryResult
 
 export class RpcGateway {
+    private readonly machinePings = new Map<string, Promise<MachinePingResponse>>()
     constructor(
         private readonly io: Server,
         private readonly rpcRegistry: RpcRegistry
@@ -531,6 +536,64 @@ export class RpcGateway {
             { workspacePath, cursorSessionId, homeDir }
         )
         return CursorChatStoreStatusSchema.parse(result)
+    }
+
+    async pingMachine(machineId: string, namespace: string): Promise<MachinePingResponse> {
+        const method = `${machineId}:${RPC_METHODS.PingMachine}`
+        const socketId = this.rpcRegistry.getSocketIdForMethod(method)
+        if (!socketId) throw new RpcTargetMissingError(method, 'handler-not-registered')
+        const socket = this.io.of('/cli').sockets.get(socketId)
+        if (!socket?.connected || socket.data.namespace !== namespace) {
+            throw new RpcTargetMissingError(method, 'socket-disconnected')
+        }
+
+        // Overlapping requests share one batch and all samples use the same connection.
+        const pending = this.machinePings.get(socketId)
+        if (pending) return await pending
+        const probes = this.measureMachinePing(socket, method)
+        this.machinePings.set(socketId, probes)
+        try {
+            return await probes
+        } finally {
+            this.machinePings.delete(socketId)
+        }
+    }
+
+    private async measureMachinePing(socket: Socket, method: string): Promise<MachinePingResponse> {
+        const samples: MachinePingResponse['samples'] = []
+        for (let index = 0; index < MACHINE_PING_SAMPLES; index++) {
+            if (index > 0 && socket.connected) {
+                await new Promise<void>(resolve => setTimeout(resolve, MACHINE_PING_SAMPLE_INTERVAL_MS))
+            }
+            if (!socket.connected) {
+                samples.push(null)
+                continue
+            }
+
+            const started = performance.now()
+            const response: unknown = await socket.timeout(MACHINE_PING_TIMEOUT_MS)
+                .emitWithAck('rpc-request', { method, params: '{}' })
+                .catch(() => undefined)
+            if (response !== undefined && response !== '"pong"') throw new Error('Invalid Runner ping reply')
+            samples.push(response === undefined ? null : performance.now() - started)
+        }
+
+        const replies = samples.filter((sample): sample is number => sample !== null)
+        const round = (ms: number) => Number(ms.toFixed(2))
+        const roundedSamples = samples.map(sample => sample === null ? null : round(sample))
+        if (!replies.length) {
+            return { samples: roundedSamples, averageMs: null, minMs: null, maxMs: null, jitterMs: null }
+        }
+
+        const average = replies.reduce((sum, sample) => sum + sample, 0) / replies.length
+        const variance = replies.reduce((sum, sample) => sum + (sample - average) ** 2, 0) / replies.length
+        return {
+            samples: roundedSamples,
+            averageMs: round(average),
+            minMs: round(Math.min(...replies)),
+            maxMs: round(Math.max(...replies)),
+            jitterMs: replies.length > 1 ? round(Math.sqrt(variance)) : null
+        }
     }
 
     getMachineRunnerSocketId(machineId: string): string | null {

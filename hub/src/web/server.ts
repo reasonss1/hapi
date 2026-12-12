@@ -267,7 +267,8 @@ function getStaticCacheHeaders(requestPath: string, options?: { spaFallback?: bo
         requestPath === '/index.html' ||
         requestPath === '/404.html' ||
         requestPath === '/manifest.webmanifest' ||
-        requestPath === '/install-hapi-runner.cjs'
+        requestPath === '/install-hapi-runner.cjs' ||
+        requestPath === '/install-hapi-runner.sh'
     ) {
         return {
             'Cache-Control': 'no-cache'
@@ -371,6 +372,7 @@ export function createWebApp(options: {
         protocolVersion: PROTOCOL_VERSION,
         capabilities: {
             customLinuxX64Runner: runnerBuildPath !== null,
+            codexEnrollment: true,
             workGraph: true,
             titleSuggestion: readTitleProviderConfig() !== null
         }

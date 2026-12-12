@@ -38,6 +38,22 @@ describe('MachineDetails', () => {
         expect(directories.getByText('/work/' + 'long-project/'.repeat(20))).toBeTruthy()
     })
 
+    it('labels the matching workspace as the Runner working directory without listing it twice', () => {
+        show({
+            metadata: {
+                host: 'host', platform: 'linux', happyCliVersion: '1',
+                workspaceRoots: ['/work/one/', '/work/one', '/work/two'],
+                runnerWorkingDirectory: '/work/one',
+            },
+        })
+        const directories = within(screen.getByRole('region', { name: 'Added work directories' }))
+        expect(directories.getByText('Added work directories (2)')).toBeTruthy()
+        const listed = directories.getAllByRole('listitem')
+        expect(listed).toHaveLength(2)
+        expect(listed[0].textContent).toContain('Runner working directory')
+        expect(directories.queryByText('/work/one')).toBeNull()
+    })
+
     it('identifies offline metrics as the last report and keeps registered paths visible', () => {
         show({ active: false })
         expect(screen.getByText('Offline · last reported:')).toBeTruthy()

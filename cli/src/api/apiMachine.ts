@@ -207,6 +207,7 @@ export class ApiMachineClient {
             scopePrefix: this.machine.id,
             logger: (msg, data) => logger.debug(msg, data)
         })
+        this.rpcHandlerManager.registerHandler(RPC_METHODS.PingMachine, () => 'pong')
         const pluginManager = new PluginManager(configuration.happyHomeDir, token)
         this.rpcHandlerManager.registerHandler(RPC_METHODS.ManagePlugins, (params) =>
             pluginManager.manage(PluginRequestSchema.parse(params)))

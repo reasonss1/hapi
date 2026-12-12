@@ -37,6 +37,7 @@ export const MACHINE_CAPABILITIES = {
     AgentQuotas: RPC_METHODS.AgentQuotas,
     CursorChatStoreStatus: RPC_METHODS.CursorChatStoreStatus,
     StopRunner: RPC_METHODS.StopRunner,
+    PingMachine: RPC_METHODS.PingMachine,
     UsageQuery: RPC_METHODS.UsageQuery,
     PluginManagement: RPC_METHODS.ManagePlugins,
     /** Read-only file/Git/search RPCs available on the long-lived runner. */
@@ -57,6 +58,7 @@ export const CURRENT_MACHINE_CAPABILITIES: readonly MachineCapability[] = [
     MACHINE_CAPABILITIES.AgentQuotas,
     MACHINE_CAPABILITIES.CursorChatStoreStatus,
     MACHINE_CAPABILITIES.StopRunner,
+    MACHINE_CAPABILITIES.PingMachine,
     MACHINE_CAPABILITIES.UsageQuery,
     MACHINE_CAPABILITIES.PluginManagement,
     MACHINE_CAPABILITIES.WorkspaceFileAccess,

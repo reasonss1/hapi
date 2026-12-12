@@ -4,7 +4,7 @@ const { createReadStream, createWriteStream } = require('node:fs')
 const fs = require('node:fs/promises')
 const { createRequire } = require('node:module')
 const { homedir } = require('node:os')
-const { basename, dirname, isAbsolute, join, relative, resolve } = require('node:path')
+const { basename, delimiter, dirname, isAbsolute, join, relative, resolve } = require('node:path')
 const { Readable, Transform } = require('node:stream')
 const { pipeline } = require('node:stream/promises')
 const { setTimeout: delay } = require('node:timers/promises')
@@ -570,24 +570,25 @@ async function runnerVersion(runner, advertised, env) {
 
 async function prepareRunner(prefix, { hub, jwt, env }, current, advertised) {
     const { appVersion: version, capabilities } = await hubHealth(hub)
+    const provisionCodex = capabilities?.codexEnrollment === true
     const installed = current ? await runnerVersion(current, advertised, env) : null
     const newer = installed && compareVersions(installed, version) > 0
-    if (newer) return { runner: current, version: installed, custom: false, activate: false }
+    if (newer) return { runner: current, version: installed, custom: false, activate: false, provisionCodex: false }
 
     const custom = capabilities?.customLinuxX64Runner === true && process.platform === 'linux' &&
         process.arch === 'x64' && Boolean(process.report?.getReport().header.glibcVersionRuntime)
     if (custom) {
         const build = await readCustomRunnerBuild(hub, jwt, version)
         if (current && await matchesBuild(current, build)) {
-            return { runner: current, version, custom: false, activate: false }
+            return { runner: current, version, custom: false, activate: false, provisionCodex }
         }
-        return { runner: await installCustomRunner(prefix, hub, jwt, build), version, custom, activate: true }
+        return { runner: await installCustomRunner(prefix, hub, jwt, build), version, custom, activate: true, provisionCodex }
     }
-    if (current && installed === version) return { runner: current, version, custom: false, activate: false }
+    if (current && installed === version) return { runner: current, version, custom: false, activate: false, provisionCodex }
 
     // Keep the currently installed executable intact until the candidate has connected.
     const npmPrefix = join(prefix, 'npm-builds', version)
-    return { runner: await installNpmRunner(npmPrefix, version, env), version, custom: false, activate: true }
+    return { runner: await installNpmRunner(npmPrefix, version, env), version, custom: false, activate: true, provisionCodex }
 }
 
 async function runnerExecutable(pid) {
@@ -778,9 +779,63 @@ async function installedRunner(prefix) {
     }
 }
 
+async function installCodex(selected, env) {
+    if (!selected.provisionCodex) return
+    console.log('Checking Codex…')
+    try {
+        await run(selected.runner, ['runner', 'install-codex'], env, 10 * 60_000)
+    } catch {
+        throw new Error('Could not prepare Codex. Check npm connectivity and available disk space, then run the setup command again.')
+    }
+}
+
+async function waitForCodexSource({ hub, jwt, accessToken, settingsPath }) {
+    if (namespaceForToken(accessToken) !== 'default') return
+    const { machineId } = await readSettings(settingsPath)
+    const deadline = Date.now() + 40_000
+    while (Date.now() < deadline) {
+        const state = await request(hub, '/api/codex-sources', undefined, jwt).catch(() => null)
+        if (state?.active === null) {
+            console.log('No Codex source has been synced on the Hub. This device will receive it when the owner syncs a source.')
+            return
+        }
+        const device = Array.isArray(state?.devices) ? state.devices.find(item => item.id === machineId) : undefined
+        if (state?.active && device?.online && device.supportsSync) {
+            if (device.status === 'synced') {
+                console.log('Codex source synced. New HAPI Codex sessions can use it now.')
+                return
+            }
+            if (device.status === 'failed') {
+                throw new Error('HAPI and Codex are installed. The device could not save the Codex source. Retry from Codex model sources on the Hub.')
+            }
+        }
+        await delay(1000)
+    }
+    throw new Error('HAPI and Codex are installed, but the Codex source sync is still unconfirmed. Check the model sources page on the Hub.')
+}
+
+async function exposeRunnerCommand(prefix, hapiHome, env) {
+    const runner = await installedRunner(prefix)
+    if (!runner) return
+    const localBin = join(homedir(), '.local', 'bin')
+    const localCommand = join(localBin, 'hapi')
+    const paths = (env.PATH || '').split(delimiter).filter(isAbsolute)
+    const existing = await Promise.all(paths.map(path => fs.access(join(path, 'hapi'), require('node:fs').constants.X_OK)
+        .then(() => true, () => false)))
+    if (hapiHome === join(homedir(), '.hapi') && !existing.some(Boolean)) {
+        await fs.mkdir(localBin, { recursive: true, mode: 0o755 })
+        await fs.symlink(runner, localCommand).catch(error => {
+            if (error.code !== 'EEXIST') throw error
+        })
+    }
+
+    const quoted = "'" + runner.replaceAll("'", "'\\''") + "'"
+    console.log('Start Codex with this installation: ' + quoted + ' codex')
+}
+
 async function main() {
     if (process.platform !== 'linux') throw new Error('One-click device enrollment supports Linux only.')
-    if (Number(process.versions.node.split('.')[0]) < 18) throw new Error('Node.js 18 or newer and npm are required.')
+    if (Number(process.versions.node.split('.')[0]) < 18) throw new Error('Run the shell installer from the HAPI Devices page to prepare Node.js.')
     const [url, code] = process.argv.slice(2)
     if (!url) throw new Error('Provide the HAPI Hub URL. Copy the command from the HAPI Devices page.')
     const hub = hubOrigin(url)
@@ -821,6 +876,7 @@ async function main() {
         if (service?.conflict) throw new Error('The Runner systemd unit name is already in use.')
         const startup = service ? { systemd, previous: service } : null
         let upgraded = false
+        let provisionedCodex = false
 
         if (running) {
             const machine = await onlineMachine(hub, jwt, running.startedWithMachineId ?? settings.machineId, running.pid)
@@ -842,6 +898,8 @@ async function main() {
                 throw new Error('This Runner is supervised or cannot be restarted safely. Update it through its existing service or start command and add --workspace-root ' + JSON.stringify(directory) + ', preserving the other workspace roots.')
             }
             const selected = await prepareRunner(prefix, context, runner, running.startedWithCliVersion ?? machine.metadata?.happyCliVersion)
+            await installCodex(selected, env)
+            provisionedCodex = selected.provisionCodex
             if (connected && !selected.activate && (!startup || ownedService)) {
                 const args = running.startedWithArgv
                 if (Array.isArray(args) && args[0] === 'runner' && args[1] === 'start-sync') {
@@ -851,6 +909,10 @@ async function main() {
                 }
                 console.log('This workspace directory is already connected: ' + directory)
                 await reportRunnerStartup(systemd, hapiHome, env)
+                if (provisionedCodex) {
+                    await exposeRunnerCommand(prefix, hapiHome, env)
+                    await waitForCodexSource(context)
+                }
                 return
             }
             const flags = await restartRunner(runner, selected, running, context, workspace, roots, prefix, startup)
@@ -871,6 +933,8 @@ async function main() {
                 }
             }
             const selected = await prepareRunner(prefix, context, runner, previous?.startedWithCliVersion ?? metadata?.happyCliVersion)
+            await installCodex(selected, env)
+            provisionedCodex = selected.provisionCodex
             await saveSettings(hapiHome, settingsPath, hub, accessToken)
             const nextFlags = workspaceFlags(flags, directory, metadata?.workspaceRoots)
             try {
@@ -893,6 +957,10 @@ async function main() {
         console.log('Workspace directory: ' + directory)
         if (upgraded) console.log('Runner updated to the latest build available from this Hub.')
         await reportRunnerStartup(systemd, hapiHome, env)
+        if (provisionedCodex) {
+            await exposeRunnerCommand(prefix, hapiHome, env)
+            await waitForCodexSource(context)
+        }
     })
 }
 
