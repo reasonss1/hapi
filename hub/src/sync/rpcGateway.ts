@@ -15,6 +15,8 @@ import {
     ArchiveCodexSessionRpcResponseSchema,
     AgentAvailabilityResponseSchema,
     AgentQuotasResponseSchema,
+    CARRIER_PING_TARGETS,
+    CarrierPingProbeResponseSchema,
     CursorChatStoreStatusSchema,
     ListCodexSessionsRpcResponseSchema,
     ListOpencodeSessionsRpcResponseSchema,
@@ -28,6 +30,7 @@ import type {
     ClaudeModelsResponse,
     AgentAvailabilityResponse,
     AgentQuotasResponse,
+    CarrierPingResponse,
     CodexModelSummary,
     CodexModelsResponse,
     CommandResponse,
@@ -82,6 +85,26 @@ const UPLOAD_CHUNK_RPC_TIMEOUT_MS = 60_000
 const MACHINE_PING_SAMPLES = 5
 const MACHINE_PING_TIMEOUT_MS = 1_500
 const MACHINE_PING_SAMPLE_INTERVAL_MS = 100
+const CARRIER_PING_TIMEOUT_MS = 13_000
+
+function summarizePing(samples: MachinePingResponse['samples']): MachinePingResponse {
+    const replies = samples.filter((sample): sample is number => sample !== null)
+    const round = (ms: number) => Number(ms.toFixed(2))
+    const roundedSamples = samples.map(sample => sample === null ? null : round(sample))
+    if (!replies.length) {
+        return { samples: roundedSamples, averageMs: null, minMs: null, maxMs: null, jitterMs: null }
+    }
+
+    const average = replies.reduce((sum, sample) => sum + sample, 0) / replies.length
+    const variance = replies.reduce((sum, sample) => sum + (sample - average) ** 2, 0) / replies.length
+    return {
+        samples: roundedSamples,
+        averageMs: round(average),
+        minMs: round(Math.min(...replies)),
+        maxMs: round(Math.max(...replies)),
+        jitterMs: replies.length > 1 ? round(Math.sqrt(variance)) : null
+    }
+}
 
 export class RunnerStopRpcError extends Error {
     constructor(readonly timedOut: boolean, cause: unknown) {
@@ -559,6 +582,19 @@ export class RpcGateway {
         }
     }
 
+    async pingCarriers(machineId: string, namespace: string): Promise<CarrierPingResponse> {
+        const method = `${machineId}:${RPC_METHODS.PingCarriers}`
+        const response = CarrierPingProbeResponseSchema.parse(await this.rpcCall(method, {}, CARRIER_PING_TIMEOUT_MS, namespace))
+        return {
+            results: response.results.map(({ carrier, samples, error }) => ({
+                carrier,
+                host: CARRIER_PING_TARGETS[carrier],
+                ...summarizePing(samples),
+                ...(error && { error })
+            }))
+        }
+    }
+
     private async measureMachinePing(socket: Socket, method: string): Promise<MachinePingResponse> {
         const samples: MachinePingResponse['samples'] = []
         for (let index = 0; index < MACHINE_PING_SAMPLES; index++) {
@@ -578,22 +614,7 @@ export class RpcGateway {
             samples.push(response === undefined ? null : performance.now() - started)
         }
 
-        const replies = samples.filter((sample): sample is number => sample !== null)
-        const round = (ms: number) => Number(ms.toFixed(2))
-        const roundedSamples = samples.map(sample => sample === null ? null : round(sample))
-        if (!replies.length) {
-            return { samples: roundedSamples, averageMs: null, minMs: null, maxMs: null, jitterMs: null }
-        }
-
-        const average = replies.reduce((sum, sample) => sum + sample, 0) / replies.length
-        const variance = replies.reduce((sum, sample) => sum + (sample - average) ** 2, 0) / replies.length
-        return {
-            samples: roundedSamples,
-            averageMs: round(average),
-            minMs: round(Math.min(...replies)),
-            maxMs: round(Math.max(...replies)),
-            jitterMs: replies.length > 1 ? round(Math.sqrt(variance)) : null
-        }
+        return summarizePing(samples)
     }
 
     getMachineRunnerSocketId(machineId: string): string | null {
@@ -967,14 +988,14 @@ export class RpcGateway {
         return await this.rpcCall(`${machineId}:${method}`, params, timeoutMs)
     }
 
-    private async rpcCall(method: string, params: unknown, timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS): Promise<unknown> {
+    private async rpcCall(method: string, params: unknown, timeoutMs: number = DEFAULT_RPC_TIMEOUT_MS, namespace?: string): Promise<unknown> {
         const socketId = this.rpcRegistry.getSocketIdForMethod(method)
         if (!socketId) {
             throw new RpcTargetMissingError(method, 'handler-not-registered')
         }
 
         const socket = this.io.of('/cli').sockets.get(socketId)
-        if (!socket) {
+        if (!socket || (namespace !== undefined && (!socket.connected || socket.data.namespace !== namespace))) {
             throw new RpcTargetMissingError(method, 'socket-disconnected')
         }
 

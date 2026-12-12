@@ -1226,6 +1226,33 @@ export type MachinePingResponse = {
     jitterMs: number | null
 }
 
+export const CARRIER_PING_SAMPLES = 5
+
+/** Comparable fixed probes in the three operators' Guangdong networks. */
+export const CARRIER_PING_TARGETS = {
+    mobile: '211.136.192.6',
+    unicom: '210.21.4.130',
+    telecom: '202.96.128.86'
+} as const
+
+const CarrierPingProbeSchema = z.object({
+    carrier: z.enum(['mobile', 'unicom', 'telecom']),
+    samples: z.array(z.number().nonnegative().nullable()).length(CARRIER_PING_SAMPLES),
+    error: z.enum(['unavailable', 'permission_denied', 'probe_failed']).optional()
+})
+
+export const CarrierPingProbeResponseSchema = z.object({
+    results: z.array(CarrierPingProbeSchema).length(3)
+        .refine(results => new Set(results.map(result => result.carrier)).size === results.length)
+})
+
+export type CarrierPingProbeResponse = z.infer<typeof CarrierPingProbeResponseSchema>
+export type CarrierPingCarrier = keyof typeof CARRIER_PING_TARGETS
+
+export type CarrierPingResponse = {
+    results: Array<MachinePingResponse & Omit<z.infer<typeof CarrierPingProbeSchema>, 'samples'> & { host: string }>
+}
+
 /** Requests served by the long-lived runner for archived-session file access. */
 export type WorkspaceReadFileRequest = {
     cwd: string

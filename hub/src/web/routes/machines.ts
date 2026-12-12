@@ -93,25 +93,31 @@ export function createMachinesRoutes(
         return c.json({ machines })
     })
 
-    app.post('/machines/:id/ping', async (c) => {
+    const pingDevice = async (c: Context<WebAppEnv>, carriers: boolean): Promise<Response> => {
         const engine = getSyncEngine()
         if (!engine) return c.json({ error: 'Not connected' }, 503)
-        const machine = requireMachine(c, engine, c.req.param('id'))
+        const machine = requireMachine(c, engine, c.req.param('id') ?? '')
         if (machine instanceof Response) return machine
         if (!machine.active) return c.json({ error: 'Machine offline', code: 'machine_offline' }, 503)
-        if (!machine.metadata?.capabilities?.includes(MACHINE_CAPABILITIES.PingMachine)) {
+        const capability = carriers ? MACHINE_CAPABILITIES.PingCarriers : MACHINE_CAPABILITIES.PingMachine
+        if (!machine.metadata?.capabilities?.includes(capability)) {
             return c.json({ error: 'Upgrade this Runner to measure latency', code: 'runner_upgrade_required' }, 409)
         }
         try {
             c.header('Cache-Control', 'no-store')
-            return c.json(await engine.pingMachine(machine.id, machine.namespace))
+            const result = carriers
+                ? await engine.pingCarriers(machine.id, machine.namespace)
+                : await engine.pingMachine(machine.id, machine.namespace)
+            return c.json(result)
         } catch (error) {
             if (error instanceof RpcTargetMissingError) {
                 return c.json({ error: 'Runner connection unavailable', code: RPC_TARGET_MISSING_ERROR_CODE }, 503)
             }
             return c.json({ error: 'Runner ping failed' }, 502)
         }
-    })
+    }
+    app.post('/machines/:id/ping', c => pingDevice(c, false))
+    app.post('/machines/:id/ping-carriers', c => pingDevice(c, true))
 
     app.delete('/machines/:id', async (c) => {
         const engine = getSyncEngine()

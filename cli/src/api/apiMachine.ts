@@ -98,6 +98,7 @@ import {
 import { UsageQueryService } from '@/usageQuery/service'
 import { getAgentQuotasResponse } from '@/agent/agentQuotas'
 import { PluginManager } from '@/plugins/manager'
+import { pingCarriers } from '@/runner/pingCarriers'
 
 export { normalizeWindowsDriveRoot } from './machinePathPolicy'
 
@@ -208,6 +209,7 @@ export class ApiMachineClient {
             logger: (msg, data) => logger.debug(msg, data)
         })
         this.rpcHandlerManager.registerHandler(RPC_METHODS.PingMachine, () => 'pong')
+        this.rpcHandlerManager.registerHandler(RPC_METHODS.PingCarriers, () => pingCarriers())
         const pluginManager = new PluginManager(configuration.happyHomeDir, token)
         this.rpcHandlerManager.registerHandler(RPC_METHODS.ManagePlugins, (params) =>
             pluginManager.manage(PluginRequestSchema.parse(params)))

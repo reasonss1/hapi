@@ -65,13 +65,18 @@ describe('ApiClient error mapping', () => {
         expect(fetchMock.mock.calls[1][0]).toBe('/api/machines?includeOffline=1')
     })
 
-    it('requests Ping from the encoded device endpoint with a POST', async () => {
-        const response = { samples: [10, 11, null, 12, 11], averageMs: 11, minMs: 10, maxMs: 12, jitterMs: 0.7 }
+    it('requests carrier Ping from the encoded device endpoint with a POST', async () => {
+        const response = {
+            results: [{
+                carrier: 'mobile', host: '211.136.192.6', samples: [10, 11, null, 12, 11],
+                averageMs: 11, minMs: 10, maxMs: 12, jitterMs: 0.7,
+            }],
+        }
         fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(response), { status: 200 }))
         const api = new ApiClient('test-token')
 
-        await expect(api.pingMachine('machine /?#')).resolves.toEqual(response)
-        expect(fetchMock.mock.calls[0][0]).toBe('/api/machines/machine%20%2F%3F%23/ping')
+        await expect(api.pingCarriers('machine /?#')).resolves.toEqual(response)
+        expect(fetchMock.mock.calls[0][0]).toBe('/api/machines/machine%20%2F%3F%23/ping-carriers')
         expect(fetchMock.mock.calls[0][1]).toMatchObject({ method: 'POST' })
     })
 

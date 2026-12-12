@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import type { Server, Socket } from 'socket.io'
+import type { CarrierPingProbeResponse } from '@hapi/protocol/apiTypes'
 import { getSessionStopPreparationMethod, PERMISSION_REQUEST_NOT_FOUND_MESSAGE, RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import { RpcRegistry } from '../socket/rpcRegistry'
 import { PermissionRequestNotFoundError, RpcGateway, RpcTargetMissingError } from './rpcGateway'
@@ -349,6 +350,38 @@ describe('RpcGateway preview boundary error surfacing', () => {
 })
 
 describe('device Ping', () => {
+    it('uses RTT samples from a scoped Runner and supplies the fixed carrier addresses', async () => {
+        const registry = new RpcRegistry()
+        const method = `machine-1:${RPC_METHODS.PingCarriers}`
+        const offline = [null, null, null, null, null]
+        const probeResults: CarrierPingProbeResponse['results'] = [
+            { carrier: 'mobile', samples: [4, null, 8, 4, 8] },
+            { carrier: 'unicom', samples: offline },
+            { carrier: 'telecom', samples: offline, error: 'unavailable' }
+        ]
+        const calls: unknown[] = []
+        const socket = {
+            id: 'runner', connected: true, data: { namespace: 'default' },
+            timeout: (timeout: number) => ({ emitWithAck: async (event: string, data: unknown) => {
+                calls.push({ timeout, event, data })
+                return JSON.stringify({ results: probeResults })
+            } })
+        }
+        registry.register(socket as unknown as Socket, method)
+        const io = { of: () => ({ sockets: new Map([['runner', socket]]) }) } as unknown as Server
+        const gateway = new RpcGateway(io, registry)
+        await expect(gateway.pingCarriers('machine-1', 'another')).rejects.toBeInstanceOf(RpcTargetMissingError)
+        const { results } = await gateway.pingCarriers('machine-1', 'default')
+        expect(calls).toEqual([{ timeout: 13_000, event: 'rpc-request', data: { method, params: '{}' } }])
+        expect(results).toEqual([
+            { ...probeResults[0], host: '211.136.192.6', averageMs: 6, minMs: 4, maxMs: 8, jitterMs: 2 },
+            { ...probeResults[1], host: '210.21.4.130', averageMs: null, minMs: null, maxMs: null, jitterMs: null },
+            { ...probeResults[2], host: '202.96.128.86', averageMs: null, minMs: null, maxMs: null, jitterMs: null }
+        ])
+        probeResults[2] = probeResults[1]!
+        await expect(gateway.pingCarriers('machine-1', 'default')).rejects.toThrow()
+    })
+
     it('measures five authenticated round trips and coalesces overlapping requests', async () => {
         const calls: Array<{ event: string; method: string; params: string; timeoutMs: number }> = []
         const registry = new RpcRegistry()

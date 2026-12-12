@@ -15,6 +15,7 @@ export const RPC_METHODS = {
     StopSession: 'stop-session',
     StopRunner: 'stop-runner',
     PingMachine: 'ping-machine',
+    PingCarriers: 'ping-carriers',
     ListMachineDirectory: 'list-directory',
     PathExists: 'path-exists',
     AgentAvailability: 'agent-availability',

@@ -9,7 +9,7 @@ import SettingsMachinesPage from '@/routes/settings/machines'
 
 const renameMachineMock = vi.fn()
 const deleteMachineMock = vi.fn()
-const pingMachineMock = vi.fn()
+const pingCarriersMock = vi.fn()
 const machinesMock = vi.fn()
 const createRunnerEnrollmentMock = vi.fn()
 const canCreateRunnerEnrollment = vi.fn()
@@ -21,7 +21,7 @@ vi.mock('@/lib/app-context', () => ({
         api: {
             renameMachine: renameMachineMock,
             deleteMachine: deleteMachineMock,
-            pingMachine: pingMachineMock,
+            pingCarriers: pingCarriersMock,
         },
         baseUrl: baseUrlMock(),
         createRunnerEnrollment: canCreateRunnerEnrollment() ? createRunnerEnrollmentMock : undefined,
@@ -186,40 +186,67 @@ describe('SettingsMachinesPage', () => {
         expect(within(details).getByText('Runner working directory')).toBeTruthy()
     })
 
-    it('runs Ping only for the selected online device and reports RTT, jitter and sample timeouts', async () => {
+    it('runs Ping from the selected device and reports the three carrier targets and measurements', async () => {
         machinesMock.mockReturnValue([
             makeMachine(),
             makeMachine({ id: 'machine-2', metadata: { host: 'second.local', platform: 'linux', happyCliVersion: '1.0.0' } }),
         ])
-        pingMachineMock.mockResolvedValueOnce({
-            samples: [20, null, 30, 20, null],
-            averageMs: 23.333, minMs: 20, maxMs: 30, jitterMs: 4.714,
+        pingCarriersMock.mockResolvedValueOnce({
+            results: [
+                {
+                    carrier: 'mobile', host: '211.136.192.6',
+                    samples: [20, null, 30, 20, null], averageMs: 23.333, minMs: 20, maxMs: 30, jitterMs: 4.714,
+                },
+                {
+                    carrier: 'unicom', host: '210.21.4.130',
+                    samples: [5, 5, 5, 5, 5], averageMs: 5, minMs: 5, maxMs: 5, jitterMs: 0,
+                },
+                {
+                    carrier: 'telecom', host: '202.96.128.86',
+                    samples: [null, null, null, null, null], averageMs: null, minMs: null, maxMs: null, jitterMs: null,
+                },
+            ],
         })
         renderPage()
 
         const details = openDetails('second.local')
         fireEvent.click(within(details).getByRole('button', { name: 'Ping' }))
         const status = within(details).getByRole('status')
-        await waitFor(() => expect(within(status).getByText('23.3 ms')).toBeTruthy())
-        expect(within(status).getByText('20–30 ms')).toBeTruthy()
-        expect(within(status).getByText('4.7 ms')).toBeTruthy()
-        expect(within(status).getByText('Samples without acknowledgement')).toBeTruthy()
-        expect(within(status).getByText('2/5')).toBeTruthy()
-        expect(pingMachineMock).toHaveBeenCalledExactlyOnceWith('machine-2')
+        const mobile = within(await within(status).findByRole('region', { name: 'China Mobile' }))
+        const unicom = within(status).getByRole('region', { name: 'China Unicom' })
+        const telecom = within(within(status).getByRole('region', { name: 'China Telecom' }))
+        expect(mobile.getByText('211.136.192.6')).toBeTruthy()
+        expect(mobile.getByText('23.3 ms')).toBeTruthy()
+        expect(mobile.getByText('20–30 ms')).toBeTruthy()
+        expect(mobile.getByText('4.7 ms')).toBeTruthy()
+        expect(mobile.getByText('Packet loss')).toBeTruthy()
+        expect(mobile.getByText('2/5')).toBeTruthy()
+        expect(within(unicom).getByText('210.21.4.130')).toBeTruthy()
+        expect(within(unicom).getByText('0/5')).toBeTruthy()
+        expect(telecom.getByText('202.96.128.86')).toBeTruthy()
+        expect(telecom.getByText('5/5')).toBeTruthy()
+        expect(telecom.getAllByText('—')).toHaveLength(3)
+        expect(pingCarriersMock).toHaveBeenCalledExactlyOnceWith('machine-2')
     })
 
-    it('reports unavailable RTT values when all Ping samples time out', async () => {
-        pingMachineMock.mockResolvedValueOnce({
-            samples: [null, null, null, null, null],
-            averageMs: null, minMs: null, maxMs: null, jitterMs: null,
+    it.each([
+        ['unavailable', 'Ping is unavailable on this device.'],
+        ['permission_denied', 'The Runner cannot send ICMP probes.'],
+        ['probe_failed', 'The probe failed. Try again.'],
+    ])('shows carrier probe error %s separately from packet loss', async (error, message) => {
+        pingCarriersMock.mockResolvedValueOnce({
+            results: [{
+                carrier: 'mobile', host: '211.136.192.6', error,
+                samples: [null, null, null, null, null], averageMs: null, minMs: null, maxMs: null, jitterMs: null,
+            }],
         })
         renderPage()
 
         const details = openDetails()
         fireEvent.click(within(details).getByRole('button', { name: 'Ping' }))
         const status = within(details).getByRole('status')
-        expect(await within(status).findByText('5/5')).toBeTruthy()
-        expect(within(status).getAllByText('—')).toHaveLength(3)
+        expect(await within(status).findByText(message)).toBeTruthy()
+        expect(within(status).queryByText('5/5')).toBeNull()
     })
 
     it('disables Ping when the device is offline', () => {
@@ -230,14 +257,14 @@ describe('SettingsMachinesPage', () => {
         const ping = within(details).getByRole<HTMLButtonElement>('button', { name: 'Ping' })
         expect(ping.disabled).toBe(true)
         fireEvent.click(ping)
-        expect(pingMachineMock).not.toHaveBeenCalled()
+        expect(pingCarriersMock).not.toHaveBeenCalled()
     })
 
     it.each([
         [409, 'Update this Runner to use Ping.'],
         [503, 'The Runner is no longer connected. Try again after it reconnects.'],
     ])('reports HTTP %s as an actionable Ping error', async (status, message) => {
-        pingMachineMock.mockRejectedValueOnce(new ApiError('Ping error', status))
+        pingCarriersMock.mockRejectedValueOnce(new ApiError('Ping error', status))
         renderPage()
 
         const details = openDetails()

@@ -29,16 +29,19 @@ function createMachine(overrides?: Partial<Machine>): Machine {
 }
 
 describe('machines routes', () => {
-    it('restricts device Ping to connected, supported machines in the caller namespace', async () => {
+    it.each([
+        ['/ping', MACHINE_CAPABILITIES.PingMachine, 'pingMachine'],
+        ['/ping-carriers', MACHINE_CAPABILITIES.PingCarriers, 'pingCarriers']
+    ])('restricts %s to connected, supported machines in the caller namespace', async (suffix, capability, method) => {
         const response = { samples: [4, null, 8, 4, 8], averageMs: 6, minMs: 4, maxMs: 8, jitterMs: 2 }
-        const pingMachine = mock(async (_machineId: string, _namespace: string) => response)
-        const path = '/api/machines/machine-1/ping'
+        const ping = mock(async (_machineId: string, _namespace: string) => response)
+        const path = '/api/machines/machine-1' + suffix
         const baseMachine = createMachine()
         let machine: Machine = {
             ...baseMachine,
-            metadata: { ...baseMachine.metadata!, capabilities: [MACHINE_CAPABILITIES.PingMachine] }
+            metadata: { ...baseMachine.metadata!, capabilities: [capability] }
         }
-        const engine = { getMachine: () => machine, pingMachine } as unknown as SyncEngine
+        const engine = { getMachine: () => machine, [method]: ping } as unknown as SyncEngine
         const app = new Hono<WebAppEnv>()
         app.use('*', async (c, next) => {
             c.set('namespace', 'default')
@@ -56,7 +59,7 @@ describe('machines routes', () => {
         expect((await app.request(path, { method: 'POST' })).status).toBe(503)
         machine = baseMachine
         expect((await app.request(path, { method: 'POST' })).status).toBe(409)
-        expect(pingMachine.mock.calls).toEqual([['machine-1', 'default']])
+        expect(ping.mock.calls).toEqual([['machine-1', 'default']])
     })
 
     describe('usage query routes', () => {

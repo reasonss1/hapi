@@ -6518,6 +6518,10 @@ export class SyncEngine {
         return await this.rpcGateway.pingMachine(machineId, namespace)
     }
 
+    async pingCarriers(machineId: string, namespace: string): ReturnType<RpcGateway['pingCarriers']> {
+        return await this.rpcGateway.pingCarriers(machineId, namespace)
+    }
+
     async getAgentTools(machineId: string, refresh = false): ReturnType<RpcGateway['getAgentTools']> {
         return await this.rpcGateway.getAgentTools(machineId, refresh)
     }

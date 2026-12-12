@@ -28,8 +28,9 @@ export function registerRpcHandlers(
         const pluginSuffix = `:${RPC_METHODS.ManagePlugins}`
         if (method.endsWith(pluginSuffix)
             && (!authorizedMachineId || method !== `${authorizedMachineId}${pluginSuffix}`)) return
-        const pingSuffix = `:${RPC_METHODS.PingMachine}`
-        if (method.endsWith(pingSuffix)
+        const pingSuffix = [`:${RPC_METHODS.PingMachine}`, `:${RPC_METHODS.PingCarriers}`]
+            .find(suffix => method.endsWith(suffix))
+        if (pingSuffix
             && (!machineScoped || !authorizedMachineId || method !== `${authorizedMachineId}${pingSuffix}`)) return
         rpcRegistry.register(socket, method)
     })
