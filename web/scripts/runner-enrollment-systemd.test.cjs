@@ -166,3 +166,44 @@ test('reports unavailable user managers without changing the system', async t =>
     assert.equal(await unsupported.helper.inspect(unsupported.hapiHome), null)
     assert.equal(unsupported.calls.length, 0)
 })
+
+test('backs up both old workspace overrides, repeats cleanly and restores them on rollback', async t => {
+    const f = await fixture(t)
+    const config = { hapiHome: f.hapiHome, runner: f.runner, flags: ['--workspace-root', '/old project'] }
+    await f.helper.install(config)
+    const prior = await f.helper.inspect(f.hapiHome)
+    const dir = f.path + '.d'
+    await fs.mkdir(dir)
+    const old = '[Service]\nExecStart=\nExecStart=' + f.runner + ' runner start-sync --workspace-root "/old project"\n'
+    const names = ['10-old.conf', '99-old.conf']
+    for (const name of names) await fs.writeFile(join(dir, name), old)
+    const next = { ...config, flags: [...config.flags, '--workspace-root', '/new'] }
+    await f.helper.install(next, prior)
+    const files = await fs.readdir(dir)
+    assert.equal(files.length, 2)
+    for (const file of files) {
+        assert.ok(file.endsWith('.bak'))
+        assert.equal(await fs.readFile(join(dir, file), 'utf8'), old)
+    }
+    assert.equal((await f.helper.install(next)).changed, false)
+    await f.helper.restore(f.hapiHome, prior)
+    assert.deepEqual((await fs.readdir(dir)).sort(), names)
+    for (const name of names) assert.equal(await fs.readFile(join(dir, name), 'utf8'), old)
+    assert.equal(await fs.readFile(f.path, 'utf8'), prior.content)
+})
+
+test('preserves a mixed-purpose override and rejects symlinked drop-in directories', async t => {
+    const f = await fixture(t)
+    const config = { hapiHome: f.hapiHome, runner: f.runner, flags: ['--workspace-root', '/work'] }
+    await f.helper.install(config)
+    const dir = f.path + '.d'
+    await fs.mkdir(dir)
+    const path = join(dir, 'custom.conf')
+    const content = '[Service]\nExecStart=\nExecStart=' + f.runner + ' runner start-sync --workspace-root /work\nEnvironment=KEEP=1\n'
+    await fs.writeFile(path, content)
+    await assert.rejects(f.helper.install(config), /custom.conf/)
+    assert.equal(await fs.readFile(path, 'utf8'), content)
+    await fs.rename(dir, dir + '.other')
+    await fs.symlink(dir + '.other', dir)
+    await assert.rejects(f.helper.install(config), /drop-in directory/)
+})

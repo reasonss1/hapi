@@ -71,6 +71,9 @@ async function setup(t, {
         };
         createRunnerEnrollmentSystemd = () => ({
             inspect: async () => systemd ? { ...systemd, pid: systemd.active ? state.pid : null } : null,
+            checkOverrides: async () => {
+                if (systemd.conflictingOverride) throw new Error('Custom systemd ExecStart')
+            },
             install: async (config) => {
                 calls.push(['service-install', config.runner, config.flags]);
                 systemd.owned = true;
@@ -417,4 +420,23 @@ test('supervised Runner is never stopped by the installer', async t => {
     vm.runInContext('onlineMachine = async () => ({ metadata: { supervisedRestart: true } })', h.sandbox)
     await assert.rejects(h.api.main(), /supervised/)
     assert.ok(h.calls.every(call => call[0] === 'request'))
+})
+
+test('reports missing systemd arguments even if Hub metadata still shows the requested root', async t => {
+    const h = await setup(t)
+    vm.runInContext(`
+        let checks = 0;
+        runningRunner = async () => checks++ === 0 ? null : state;
+        onlineMachine = async () => ({ metadata: { workspaceRoots: ['/new'] } });
+    `, h.sandbox)
+    await assert.rejects(h.sandbox.verifyStart('/existing/hapi', {
+        hapiHome: h.home, settingsPath: join(h.home, 'settings.json'), hub, jwt: 'jwt', env: {},
+    }, ['--workspace-root', '/new'], false, { start: async () => {} }), /without workspace roots .*new.*ExecStart/)
+})
+
+test('leaves a running service online when a custom command conflicts', async t => {
+    const systemd = { owned: true, enabled: true, active: true, conflictingOverride: true }
+    const h = await setup(t, { systemd })
+    await assert.rejects(h.api.main(), /Custom systemd ExecStart/)
+    assert.equal(h.calls.some(([action]) => action === 'service-stop' || action === 'service-install'), false)
 })
