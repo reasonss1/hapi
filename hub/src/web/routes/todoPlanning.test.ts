@@ -37,7 +37,7 @@ function fixture() {
     }>()
     const actions: string[] = []
     const spawnSession = mock(async (...args: Parameters<SyncEngine['spawnSession']>) => {
-        const reservation = args[17]
+        const reservation = args[19]
         if (!reservation || !reservation.claim()) throw new Error('Expected reserved planning session')
         const sessionId = reservation.sessionId
         store.sessions.getOrCreateSession(sessionId, null, null, namespace, undefined, undefined, undefined, sessionId)
@@ -128,7 +128,7 @@ describe('Todo AI planning', () => {
             expect(spawnArgs[13]).toBe('plan')
             expect(spawnArgs[16]).toBe(namespace)
             const [sessionId, request] = f.sendMessage.mock.calls[0]!
-            expect(sessionId).toBe(spawnArgs[17]!.sessionId)
+            expect(sessionId).toBe(spawnArgs[19]!.sessionId)
             expect(f.renameSession).toHaveBeenCalledWith(sessionId, 'Todo planning', true)
             expect(f.actions).toEqual(['name', 'send'])
             const context = JSON.parse(request.text.split('\n').at(-1)!)

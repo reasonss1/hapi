@@ -10,6 +10,7 @@ import path from 'node:path'
 import { logger } from '@/ui/logger'
 import { getAgentLaunchCommand, resolveExecutable, type AgentCommandOptions } from '@/agent/agentLaunchCommand'
 import { getManagedAgentCommand, getPinnedManagedAgentCommand } from '@/agent/managedAgentTools'
+import { windowsSystemTool } from '@/utils/windowsSystemTools'
 
 const windowsPath = path.win32
 
@@ -44,7 +45,7 @@ function resolveWindowsClaudePathCandidate(candidate: string): string | null {
 
 function findWhereResults(command: string): string[] {
     try {
-        const result = execFileSync('where.exe', [command], {
+        const result = execFileSync(windowsSystemTool('where'), [command], {
             encoding: 'utf8',
             stdio: ['pipe', 'pipe', 'pipe'],
             cwd: homedir(),

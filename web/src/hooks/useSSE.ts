@@ -23,6 +23,7 @@ import type {
     SessionSummary,
     SyncEvent
 } from '@/types/api'
+import { observeSessionDetail } from '@/lib/sessionDetailRead'
 import { queryKeys } from '@/lib/query-keys'
 import type { TodoDetailResponse } from '@/types/todo'
 import { forgetMachineLabel } from '@/hooks/useMachineLabels'
@@ -64,26 +65,6 @@ export function isGlobalScopedMessageStreamEvent(scope: SSEScope, eventType: Syn
 
 export function shouldInvalidateSessionListForEvent(scope: SSEScope, eventType: SyncEvent['type']): boolean {
     return scope === 'global' && eventType === 'messages-invalidated'
-}
-
-/**
- * @deprecated Prefer gating against SessionSummary watermarks. Kept for unit
- * tests of the old "detail required" rule; summary path no longer uses this
- * for metadata/agentState/todos (teamState is a summary no-op).
- */
-export function canApplyVersionedSummaryPatch(
-    patch: Pick<SessionPatch, 'metadata' | 'agentState' | 'todos' | 'teamState'>,
-    detailPresent: boolean
-): boolean {
-    // teamState is not rendered on SessionSummary — never block list patches.
-    if (
-        patch.metadata === undefined
-        && patch.agentState === undefined
-        && patch.todos === undefined
-    ) {
-        return true
-    }
-    return detailPresent
 }
 
 type VisibilityState = 'visible' | 'hidden'
@@ -262,6 +243,7 @@ export function useSSE(options: {
     baseUrl: string
     subscription?: SSESubscription
     scope?: SSEScope
+    hubClock?: import('@/lib/hubClock').HubClock
     onEvent: (event: SyncEvent) => void
     /**
      * Fires on the server's connection-changed handshake. `resumed` is true
@@ -287,7 +269,8 @@ export function useSSE(options: {
         sessionIds: Set<string>
         scratchlistSessionIds: Set<string>
         todoSessionIds: Set<string>
-    }>({ sessions: false, machines: false, sessionIds: new Set(), scratchlistSessionIds: new Set(), todoSessionIds: new Set() })
+        scratchlistStatus: boolean
+    }>({ sessions: false, machines: false, sessionIds: new Set(), scratchlistSessionIds: new Set(), todoSessionIds: new Set(), scratchlistStatus: false })
     const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
     const reconnectAttemptRef = useRef(0)
     // Set when a reconnect was due while the tab was hidden. Hidden tabs do
@@ -343,6 +326,7 @@ export function useSSE(options: {
             pendingInvalidationsRef.current.sessionIds.clear()
             pendingInvalidationsRef.current.scratchlistSessionIds.clear()
             pendingInvalidationsRef.current.todoSessionIds.clear()
+            pendingInvalidationsRef.current.scratchlistStatus = false
             if (reconnectTimerRef.current) {
                 clearTimeout(reconnectTimerRef.current)
                 reconnectTimerRef.current = null
@@ -430,18 +414,21 @@ export function useSSE(options: {
                 && pending.sessionIds.size === 0
                 && pending.scratchlistSessionIds.size === 0
                 && pending.todoSessionIds.size === 0
+                && !pending.scratchlistStatus
             ) {
                 return
             }
 
             const shouldInvalidateSessions = pending.sessions
             const shouldInvalidateMachines = pending.machines
+            const shouldInvalidateScratchlistStatus = pending.scratchlistStatus
             const sessionIds = Array.from(pending.sessionIds)
             const scratchlistSessionIds = Array.from(pending.scratchlistSessionIds)
             const todoSessionIds = new Set(pending.todoSessionIds)
 
             pending.sessions = false
             pending.machines = false
+            pending.scratchlistStatus = false
             pending.sessionIds.clear()
             pending.scratchlistSessionIds.clear()
             pending.todoSessionIds.clear()
@@ -463,6 +450,9 @@ export function useSSE(options: {
                         tasks.push(queryClient.invalidateQueries({ queryKey, exact: true }))
                     }
                 }
+            }
+            if (shouldInvalidateScratchlistStatus) {
+                tasks.push(queryClient.invalidateQueries({ queryKey: queryKeys.scratchlistSessionIds }))
             }
             if (shouldInvalidateMachines) {
                 tasks.push(queryClient.invalidateQueries({ queryKey: queryKeys.machines }))
@@ -496,6 +486,11 @@ export function useSSE(options: {
 
         const queueScratchlistInvalidation = (sessionId: string) => {
             pendingInvalidationsRef.current.scratchlistSessionIds.add(sessionId)
+            scheduleInvalidationFlush()
+        }
+
+        const queueScratchlistStatusInvalidation = () => {
+            pendingInvalidationsRef.current.scratchlistStatus = true
             scheduleInvalidationFlush()
         }
 
@@ -701,6 +696,7 @@ export function useSSE(options: {
             lastActivityAtRef.current = Date.now()
 
             if (event.type === 'heartbeat') {
+                if (event.data) options.hubClock?.observe(event.data.timestamp)
                 return
             }
 
@@ -805,17 +801,23 @@ export function useSSE(options: {
                     void queryClient.removeQueries({ queryKey: queryKeys.session(event.sessionId) })
                     clearMessageWindow(event.sessionId)
                     void queryClient.invalidateQueries({ queryKey: [...queryKeys.machines, 'management'] })
+                    queueScratchlistStatusInvalidation()
                 } else if (isSessionRecord(event.data) && event.data.id === event.sessionId) {
                     const incoming = event.data
+                    observeSessionDetail(queryClient, event.sessionId, incoming)
                     queryClient.setQueryData<SessionResponse>(queryKeys.session(event.sessionId), previous => ({ session: {
                         ...incoming,
                         contentRevision: Math.max(previous?.session.contentRevision ?? 0, incoming.contentRevision ?? 0),
                         readState: mergeReadState(previous?.session.readState, incoming.readState)
                     } }))
                     upsertSessionSummary(event.data)
+                    if (event.type === 'session-added') {
+                        queueScratchlistStatusInvalidation()
+                    }
                 } else {
                     const patch = getSessionPatch(event.data)
                     if (patch) {
+                        observeSessionDetail(queryClient, event.sessionId, patch)
                         const detailPatched = patchSessionDetail(event.sessionId, patch)
                         const summaryPatched = patchSessionSummary(event.sessionId, patch)
 
@@ -831,6 +833,7 @@ export function useSSE(options: {
                         // which triggers the dedicated query refetch.
                         if (Object.prototype.hasOwnProperty.call(patch, 'scratchlistUpdatedAt')) {
                             queueScratchlistInvalidation(event.sessionId)
+                            queueScratchlistStatusInvalidation()
                         }
                     } else {
                         queueSessionDetailInvalidation(event.sessionId)
@@ -997,6 +1000,8 @@ export function useSSE(options: {
             pendingInvalidationsRef.current.machines = false
             pendingInvalidationsRef.current.sessionIds.clear()
             pendingInvalidationsRef.current.todoSessionIds.clear()
+            pendingInvalidationsRef.current.scratchlistSessionIds.clear()
+            pendingInvalidationsRef.current.scratchlistStatus = false
             if (reconnectTimerRef.current) {
                 clearTimeout(reconnectTimerRef.current)
                 reconnectTimerRef.current = null
@@ -1007,7 +1012,7 @@ export function useSSE(options: {
             }
             setSubscriptionId(null)
         }
-    }, [options.baseUrl, options.enabled, options.scope, options.token, scope, subscriptionKey, queryClient, reconnectNonce])
+    }, [options.baseUrl, options.enabled, options.scope, options.token, options.hubClock, scope, subscriptionKey, queryClient, reconnectNonce])
 
     return { subscriptionId }
 }

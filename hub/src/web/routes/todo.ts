@@ -344,7 +344,7 @@ export function createTodoRoutes(store: Store, getEngine: () => SyncEngine | nul
             const result = await engine.spawnSession(
                 spawnMachineId, spawnPath, 'codex', resolved.model, undefined, undefined, 'simple', undefined,
                 undefined, resolved.effort, resolved.permissionMode, undefined, undefined, undefined, undefined,
-                'remote', namespace, {
+                'remote', namespace, undefined, undefined, {
                     sessionId,
                     claim: () => {
                         if (completing.has(id)) return false

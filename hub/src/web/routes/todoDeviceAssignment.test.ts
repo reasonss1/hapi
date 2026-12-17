@@ -24,7 +24,7 @@ function fixture() {
     let spawnMode: 'success' | 'uncertain' | 'rejected' | 'preclaim-failure' = 'success'
     let rejectedPath: string | undefined
     const spawnSession = mock(async (...args: Parameters<SyncEngine['spawnSession']>) => {
-        const reservation = args[17]
+        const reservation = args[19]
         if (!reservation) throw new Error('Expected trusted reservation')
         if (spawnMode === 'preclaim-failure') throw new Error('Simulate stopping before durable claim')
         expect(reservation.claim()).toBe(true)
@@ -130,7 +130,7 @@ describe('assigning a Todo to a device', () => {
             const retry = await f.makeApp()('/retry', {})
             expect(retry.status).toBe(200)
             expect((await assigned(retry)).sessionId).toBe(pending.sessionId)
-            expect(f.spawnSession.mock.calls.map((args) => args[17]?.sessionId)).toEqual([pending.sessionId, pending.sessionId])
+            expect(f.spawnSession.mock.calls.map((args) => args[19]?.sessionId)).toEqual([pending.sessionId, pending.sessionId])
             expect(f.sendMessage).toHaveBeenCalledTimes(1)
         } finally { f.store.close() }
     })

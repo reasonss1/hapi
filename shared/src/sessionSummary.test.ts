@@ -173,12 +173,12 @@ describe('toSessionSummary', () => {
         expect(summary.metadata?.agentSessionId).toBeUndefined()
     })
 
-    it('includes pending request kinds and background task count', () => {
+    it.each(['ExitPlanMode', 'CursorCreatePlan'])('includes pending request kinds and background task count for %s', (tool) => {
         const summary = toSessionSummary(makeSession({
             backgroundTaskCount: 2,
             agentState: {
                 requests: {
-                    req1: { tool: 'ExitPlanMode', arguments: {} }
+                    req1: { tool, arguments: {} }
                 }
             }
         }))
@@ -383,6 +383,13 @@ describe('summary derivation helpers', () => {
     it('defaults attachedJob to null', () => {
         expect(toSessionSummary(makeSession()).attachedJob).toBeNull()
         expect(toSessionSummary(makeSession()).attachedJobUpdatedAt).toBe(0)
+    })
+
+    it('preserves server-owned Codex import state, including explicit clearing', () => {
+        for (const codexImportedAt of [123, null, undefined]) {
+            expect(toSessionSummaryMetadata({ path: '/work', host: 'test', codexImportedAt })?.codexImportedAt)
+                .toBe(codexImportedAt)
+        }
     })
 
     it('toSessionSummaryMetadata returns null for null metadata', () => {

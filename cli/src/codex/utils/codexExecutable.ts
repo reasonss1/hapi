@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { resolveExecutable, type AgentCommandOptions } from '@/agent/agentLaunchCommand';
 import { getManagedAgentCommand, getPinnedManagedAgentCommand } from '@/agent/managedAgentTools';
+import { windowsSystemTool } from '@/utils/windowsSystemTools';
 
 const windowsPath = path.win32;
 
@@ -21,7 +22,7 @@ export interface CodexCommand {
 
 function findWhereResults(command: string): string[] {
     try {
-        const result = execFileSync('where.exe', [command], {
+        const result = execFileSync(windowsSystemTool('where'), [command], {
             encoding: 'utf8',
             stdio: ['pipe', 'pipe', 'pipe'],
             cwd: homedir(),

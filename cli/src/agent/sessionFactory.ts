@@ -127,7 +127,7 @@ export function buildSessionMetadata(options: {
     const worktreeInfo = readWorktreeEnv()
     const now = options.now ?? Date.now()
 
-    return {
+    const metadata: Metadata = {
         path: options.workingDirectory,
         host: process.env.HAPI_HOSTNAME || os.hostname(),
         version: packageJson.version,
@@ -156,6 +156,15 @@ export function buildSessionMetadata(options: {
         worktree: worktreeInfo ?? undefined,
         ...options.metadataOverrides
     }
+    // The confirmation describes one launch and an ACP-confirmed native id.
+    // No caller may preseed it, including metadata overrides.
+    delete metadata.dshConfirmedNativeId
+    return metadata
+}
+
+/** A Codex row the pre-shared launcher ran: its stored rows lack stable replay ids (#2086). */
+export function isPreSharedCodexRow(metadata: Metadata | null | undefined): boolean {
+    return metadata?.codexSessionId !== undefined && metadata.hostPid !== undefined && !metadata.capabilities?.concurrentClients
 }
 
 function pickExistingSessionMetadata(metadata: Metadata | null | undefined): Partial<Metadata> {
@@ -180,6 +189,8 @@ function pickExistingSessionMetadata(metadata: Metadata | null | undefined): Par
     if (metadata.kimiSessionId !== undefined) preserved.kimiSessionId = metadata.kimiSessionId
     if (metadata.copilotSessionId !== undefined) preserved.copilotSessionId = metadata.copilotSessionId
     if (metadata.piSessionId !== undefined) preserved.piSessionId = metadata.piSessionId
+    // The resume token survives a reopen; the per-launch confirmation must not,
+    // so only this id goes into the rebuilt metadata.
     if (metadata.dshSessionId !== undefined) preserved.dshSessionId = metadata.dshSessionId
     if (metadata.piResumeAttempt !== undefined) preserved.piResumeAttempt = metadata.piResumeAttempt
     if (metadata.ptyResumeAttempt !== undefined) preserved.ptyResumeAttempt = metadata.ptyResumeAttempt
@@ -207,11 +218,34 @@ function pickExistingSessionMetadata(metadata: Metadata | null | undefined): Par
     if (metadata.conversationHistoryTurns !== undefined) {
         preserved.conversationHistoryTurns = metadata.conversationHistoryTurns
     }
+    // A Codex row the pre-shared launcher ran has rows without stable replay
+    // ids. Mark it in the same write that sets concurrentClients, so an
+    // interrupted first bind still captures its stored turns (#2086). A row
+    // the hub created and no launcher ran yet (archived-fork child) has no
+    // hostPid and still needs its history imported by replay.
+    if (metadata.codexLegacyTurns !== undefined) {
+        preserved.codexLegacyTurns = metadata.codexLegacyTurns
+    } else if (isPreSharedCodexRow(metadata)) {
+        preserved.codexLegacyTurns = {}
+    }
     if (metadata.conversationHistoryEntryIds !== undefined) {
         preserved.conversationHistoryEntryIds = metadata.conversationHistoryEntryIds
     }
     if (metadata.conversationHistoryDiverged !== undefined) {
         preserved.conversationHistoryDiverged = metadata.conversationHistoryDiverged
+    }
+    // Durable pending-rewind intent: the hub truncated at rewind-RPC success
+    // and the CLI re-arms the native boundary on every start until the dropped
+    // turns leave the active chain. Dropping it on reopen/resume would resume
+    // the un-rewound JSONL tail while the hub transcript stays truncated.
+    // `hubCutApplied` is hub-owned state: the reopen reduce runs with an
+    // expectedVersion of 0, so syncing a hub-controlled field that this
+    // process did not author risks resurrecting a cut commitment after the
+    // hub's transcript was reset.
+    if (metadata.claudeRewind !== undefined) {
+        preserved.claudeRewind = metadata.claudeRewind.hubCutApplied === true
+            ? { ...metadata.claudeRewind, hubCutApplied: undefined }
+            : metadata.claudeRewind
     }
     if (metadata.forkedFrom !== undefined) {
         preserved.forkedFrom = metadata.forkedFrom
@@ -448,7 +482,7 @@ export async function bootstrapExistingSession(options: {
     })
     const buildUpdatedMetadata = (current: Metadata | null | undefined): Metadata => {
         const preserved = pickExistingSessionMetadata(current)
-        return {
+        const updated: Metadata = {
             ...baseMetadata,
             ...preserved,
             ...options.metadataOverrides,
@@ -458,6 +492,10 @@ export async function bootstrapExistingSession(options: {
                 ...options.metadataOverrides?.capabilities
             }
         }
+        // A reopen invalidates any earlier confirmation before ACP reopens the
+        // native session, including one supplied through metadata overrides.
+        delete updated.dshConfirmedNativeId
+        return updated
     }
     const metadata = buildUpdatedMetadata(sessionInfo.metadata)
 

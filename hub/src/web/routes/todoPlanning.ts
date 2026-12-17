@@ -222,7 +222,7 @@ export function registerTodoPlanningRoutes(app: Hono<WebAppEnv>, taskRoute: stri
                 const spawned = await engine.spawnSession(
                     machineId, directory, 'codex', undefined, undefined, undefined, 'simple', undefined,
                     undefined, undefined, 'read-only', undefined, undefined, 'plan', undefined,
-                    'remote', namespace, { sessionId, claim: () => drafts.draft(key).pending?.localId === localId },
+                    'remote', namespace, undefined, undefined, { sessionId, claim: () => drafts.draft(key).pending?.localId === localId },
                 )
                 if (spawned.type !== 'success' || spawned.sessionId !== sessionId) throw new Error('Planning session unavailable')
             }

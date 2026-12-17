@@ -5,6 +5,7 @@ import type { SessionBootstrapResult } from '@/agent/sessionFactory';
 import type { ApiSessionClient } from '@/api/apiSession';
 import { SESSION_KEEP_ALIVE_INTERVAL_MS } from '@/api/keepAlive';
 import { logger } from '@/ui/logger';
+import { withRetry } from '@/utils/time';
 import { listSlashCommands } from '@/modules/common/slashCommands';
 import { normalizeCodexModel } from '@/modules/common/codexModels';
 import { formatMessageWithAttachments } from '@/utils/attachmentFormatter';
@@ -30,6 +31,7 @@ type RuntimeSettings = NonNullable<Parameters<ApiSessionClient['keepAlive']>[2]>
 export type RootHost = {
     directory: string; generation: string; endpoint: string; token?: string;
     attached?: boolean;
+    hasMcpPlugins?: boolean;
     parseMessage?: (line: string) => unknown;
     beforeSubscribe?(threadId: string): Promise<void>;
     validateHistory?(threadId: string, thread: unknown): Promise<void>;
@@ -216,7 +218,8 @@ export class SharedCodexRoot {
         if (!this.host.attached) this.bridge = await buildHapiMcpBridge(this.session, { exportSessionEnv: false, emitTitleSummary: false,
             skillLookup: { workingDirectory: this.bootstrap.workingDirectory, flavor: 'codex' } });
         await initializeSharedClient(this.client);
-        this.asyncQuestions = new SharedCodexAsyncQuestions(this.session, (threadId, text, id) => this.submitQuestionAnswer(threadId, text, id));
+        this.asyncQuestions = new SharedCodexAsyncQuestions(this.session, (threadId, text, id) => this.submitQuestionAnswer(threadId, text, id),
+            this.bootstrap.sessionInfo.agentState?.completedRequests);
         this.permissions = new SharedCodexPermissions(this.session, this.client, this.host.generation, reply => this.asyncQuestions.answer(reply), this.userWaitFor);
         this.client.setServerRequestHandler(request => { void this.receiveRequest(request); });
     }
@@ -237,10 +240,10 @@ export class SharedCodexRoot {
         this.controls.add(operation);
         try { await operation; } finally { this.controls.delete(operation); }
     }
-    private async projectHistory(projection: SharedCodexProjection, thread: unknown): Promise<void> {
+    private async projectHistory(projection: SharedCodexProjection, thread: unknown, replayChildLifecycle = true): Promise<void> {
         await this.host.validateHistory?.(projection.threadId, thread);
         this.asyncQuestions.history(projection.threadId, thread);
-        await projection.history(thread);
+        await projection.history(thread, replayChildLifecycle);
     }
     private async receiveRequest(request: { id: string | number; method: string; params: unknown }): Promise<void> {
         await this.bound;
@@ -273,7 +276,7 @@ export class SharedCodexRoot {
     config(params: Record<string, unknown>): Record<string, unknown> {
         if (this.host.attached) throw new Error('An attached runtime cannot inject native configuration');
         return { ...params, cwd: params.cwd ?? this.bootstrap.workingDirectory,
-            developerInstructions: params.developerInstructions ?? getCodexSystemPrompt(), config: {
+            developerInstructions: params.developerInstructions ?? getCodexSystemPrompt(process.env, this.host.hasMcpPlugins), config: {
             ...record(params.config), 'mcp_servers.hapi': this.bridge.mcpServers.hapi,
             'shell_environment_policy.set.HAPI_SESSION_ID': this.session.sessionId
         } };
@@ -309,8 +312,35 @@ export class SharedCodexRoot {
             response = record(await this.client.request('thread/resume', { threadId }));
         }
         this.acceptSettings(response); this.acceptSettings(this.host.settingsFor(threadId) ?? {});
+        await this.captureLegacyTurns();
         if (!this.host.attached) await this.projectHistory(this.projection, response.thread);
         await this.refresh(); await this.refreshChildren(true);
+    }
+    /**
+     * The pre-shared launcher stored its rows without stable replay ids, so
+     * replaying those turns would insert them a second time (#2086). Record
+     * once which turns already exist; the projection never replays them.
+     */
+    private async captureLegacyTurns(): Promise<void> {
+        const legacy = this.session.getMetadata()?.codexLegacyTurns;
+        if (!legacy || legacy[this.threadId]) return;
+        const turnIds = async (id: string) => {
+            const turns = (await this.readThread(id, true)).turns;
+            return (Array.isArray(turns) ? turns : []).map(turn => string(record(turn).id)).filter(id => id !== undefined);
+        };
+        const captured: Record<string, string[]> = { [this.threadId]: await turnIds(this.threadId) };
+        await this.discoverChildren();
+        for (const id of this.children.keys()) {
+            // Retry a transient failure. A child still unreadable keeps full stable-id replay:
+            // it may duplicate its legacy rows once, but never hides its later turns.
+            captured[id] = await withRetry(() => turnIds(id), { maxAttempts: 3, minDelay: 200 }).catch(error => {
+                logger.warn('[Codex shared] legacy child history unreadable; it will be replayed in full', { id, error });
+                return [];
+            });
+        }
+        this.session.updateMetadata(metadata => ({ ...metadata, codexLegacyTurns: captured }));
+        // Input opens after bind. A turn started before this is durable would be captured as stored on the next start.
+        if (!await this.session.flushMetadata()) throw new Error('Cannot persist the legacy Codex history boundary');
     }
     async activate(options: SharedLaunchOptions = {}): Promise<void> {
         // Restored input cannot run before the cold-resume settings are applied.
@@ -391,7 +421,9 @@ export class SharedCodexRoot {
                 this.children.set(eventThread, projection);
             }
             if (this.host.attached && ['turn/started', 'turn/completed'].includes(method)) {
-                await this.projectHistory(projection, await this.readThread(eventThread));
+                // This snapshot may already contain later turns. Backfill
+                // traces only; queued notifications own lifecycle ordering.
+                await this.projectHistory(projection, await this.readThread(eventThread), false);
             }
             await projection.notification(method, params); return;
         }
@@ -439,9 +471,9 @@ export class SharedCodexRoot {
         void this.host.end(this, false, 'unavailable').catch(error => logger.debug('[Codex attached] validation failed', error));
     }
     private lazyHistory(): boolean {
-        if (this.host.attached) return false;
-        return !!this.threadId && (process.env.HAPI_CODEX_LAZY_HISTORY_IDS ?? '')
-            .split(',').map(id => id.trim()).includes(this.threadId);
+        if (this.host.attached || !this.threadId) return false;
+        const configured = (process.env.HAPI_CODEX_LAZY_HISTORY_IDS ?? '').trim();
+        return configured === '*' || configured.split(',').some(id => id.trim() === this.threadId);
     }
     async readThread(threadId = this.threadId, fullHistory = false): Promise<Record<string, unknown>> {
         let thread = record(record(await this.client.request('thread/read', { threadId, includeTurns: false })).thread);
@@ -494,9 +526,7 @@ export class SharedCodexRoot {
         }
         await this.projectHistory(this.projection, thread); await this.queue.reconcile(); this.alive();
     }
-    private async refreshChildren(subscribe: boolean): Promise<void> {
-        // 历史回放可省略，子代理发现与实时订阅仍需在重连后恢复。
-        const replayHistory = !this.lazyHistory();
+    private async discoverChildren(): Promise<void> {
         let cursor: string | undefined;
         do {
             const page = record(await this.client.request('thread/list', { ancestorThreadId: this.threadId, cursor,
@@ -511,7 +541,12 @@ export class SharedCodexRoot {
             }
             cursor = string(page.nextCursor);
         } while (cursor);
-        const loaded = new Set<string>(); cursor = undefined;
+    }
+    private async refreshChildren(subscribe: boolean): Promise<void> {
+        // 历史回放可省略，子代理发现与实时订阅仍需在重连后恢复。
+        const replayHistory = !this.lazyHistory();
+        await this.discoverChildren();
+        const loaded = new Set<string>(); let cursor: string | undefined;
         if (subscribe && this.children.size) do {
             const page = record(await this.client.request('thread/loaded/list', { cursor }));
             for (const id of Array.isArray(page.data) ? page.data : []) if (typeof id === 'string') loaded.add(id);
@@ -616,7 +651,10 @@ export class SharedCodexRoot {
         } finally { clearTimeout(timer); this.settingsListeners.delete(changed); }
     }
     async initialSettings(options: SharedLaunchOptions): Promise<void> {
-        if (options.collaborationMode) await this.applySettings({ collaborationMode: options.collaborationMode });
+        const mode = options.collaborationMode;
+        const nativeMode = record(this.settingsNative.collaborationMode).mode;
+        // Codex may acknowledge a no-op without broadcasting a settings update.
+        if (mode && mode !== nativeMode) await this.applySettings({ collaborationMode: mode });
     }
     private async implementPlan(planId: string): Promise<ImplementCodexPlanResult> {
         const unavailable = (): ImplementCodexPlanResult => ({ ok: false, code: 'unavailable', error: 'Codex is disconnected or stopping. Reconnect before implementing the plan.' });
@@ -864,7 +902,7 @@ export class SharedCodexRoot {
         return { ...sandbox, cwd: this.settingsNative.cwd ?? this.bootstrap.workingDirectory, model: this.settingsNative.model, modelProvider: this.settingsNative.modelProvider,
             approvalPolicy: this.settingsNative.approvalPolicy, serviceTier: this.settingsNative.serviceTier,
             approvalsReviewer: this.settingsNative.approvalsReviewer, personality: this.settingsNative.personality,
-            developerInstructions: getCodexSystemPrompt(),
+            developerInstructions: getCodexSystemPrompt(process.env, this.host.hasMcpPlugins),
             config: { ...record(sandbox.config), model_reasoning_effort: this.settings.modelReasoningEffort ?? undefined } };
     }
     private notice(message: string): void { this.session.sendSessionEvent({ type: 'message', message }); }
